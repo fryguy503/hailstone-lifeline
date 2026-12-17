@@ -205,7 +205,7 @@ local function overview(p,s)
     local c = s.config
     text(pale,s.relay and "Call relay" or c.spell)
     at(210) text(blue,"Target   "..target(s))
-    at(420) text(dim,c.channel.."   /   "..(s.chain and c.preset or c.style))
+    at(420) text(dim,c.channel.."   /   "..(c.channel=="Hidden UCS" and s.ucsAudience or s.chain and c.preset or c.style))
     ui.Separator()
     if s.chain then
         ui.BeginGroup()
@@ -233,11 +233,11 @@ local function overview(p,s)
     if c.groups ~= "" then ui.Separator() text(dim,"Groups     "..c.groups) end
 end
 
-local function joinedChannels(api,reserved)
+local function joinedChannels(api,reserved,audience)
     local rooms={}
     if api.chat then
         for _,item in ipairs(api.chat.Filters(1) or {}) do
-            if item.id>=12 and item.id<=21 and #item.name<=64 and item.name:lower()~=reserved
+            if item.id>=12 and item.id<=21 and #item.name<=64 and item.name:lower()~=reserved and item.name:lower()~=(audience or ""):lower()
                 and item.name:match("^[a-zA-Z0-9_%-]+$") then
                 rooms[#rooms+1]={name="@"..item.name,number=item.id-11}
             end
@@ -414,7 +414,7 @@ function view.draw(p,api)
     local s = p.snapshot()
     if s and s.lookup then
         local index=0
-        for _,room in ipairs(joinedChannels(api,s.ucsRoom)) do
+        for _,room in ipairs(joinedChannels(api,s.ucsRoom,s.ucsAudience)) do
             if room.name:lower()==s.lookup:lower() then index=room.number break end
         end
         p.room(s.lookup,index)

@@ -3,16 +3,23 @@ return function(u)
     local button,text,at,combo=u.button,u.text,u.at,u.combo
     local blue,pale,dim,green,gold,violet=u.blue,u.pale,u.dim,u.green,u.gold,u.violet
     local tab,review,saved,feedback,confirmation,trust,follow,seen,plan
-    local route="Tells"
-    local presetRoute,recipient="Tells",""
+    local route,presetRoute
+    local recipient=""
     local selected,names,revision,preview,seenPreset,copyName,showPreset
+    local draftMode,draftName,automatic,scope
     local hidden="Hidden UCS"
     local reason={
         unsupported="Update Hailstone for Hidden UCS, or use Tells.",
         disabled="This server has disabled Hidden UCS. Choose another route.",
+        ["no raid"]="Waiting for a raid leader. Use Named for a separate team.",
+        ["not joined"]="Joined only. Join this channel yourself in UCS first.",
+        restricted="This server restricts custom channels. Review Default or choose a different route.",
+        changed="The server channel changed. Review your choice and save again.",
+        update="Update Hailstone to restore this custom channel.",
+        invalid="Check your local settings. Review the channel and save again.",
         off="Check Hidden UCS above on each player's client. The channel is shared.",
         offline="Waiting for the UCS connection. Use Tells if it stays offline.",
-        joining="Joining the server's add-on channel. Wait for ready.",
+        joining="Joining the selected channel. Wait for ready.",
         full="No free UCS slot. Leave one ordinary channel or use Tells.",
         ready="Shared channel. Other subscribers can read data and replies.",
         idle="Waiting for the channel. Try toggling Hidden UCS.",
@@ -31,18 +38,78 @@ return function(u)
                 confirmation=nil
                 if not s.preview then p.sync("ucs",enabled) end
             end
-            if ui.IsItemHovered() then ui.SetTooltip("Join the shared add-on channel for this character. Everyone there can read data.") end
+            if ui.IsItemHovered() then ui.SetTooltip("Enable the selected channel for this character. All listeners can read data.") end
             ui.SameLine()
             text(s.ucs=="ready" and green or dim,s.ucs)
         end
         if ui.IsItemHovered() then ui.SetTooltip(ucsHelp(s)) end
+    end
+    local function audience(s)
+        if s.ucsAudience and s.ucsAudience~="" then return s.ucsAudience end
+        return s.ucsMode=="Auto raid" and "Waiting for a raid leader" or "No channel"
+    end
+    local function resetChannel(s)
+        draftMode=s.ucsMode=="Joined only" and "Named" or s.ucsMode or "Default"
+        draftName=draftMode=="Named" and s.ucsAudience or ""
+        automatic=s.ucsMode~="Joined only"
+    end
+    local function channelSettings(p,s,scale)
+        if not draftMode then resetChannel(s) end
+        text(blue,"CHOOSE WHO RECEIVES LIFELINE DATA")
+        ui.TextWrapped("All channel members can read shared data. These settings apply only to your character on this server.")
+        ui.Separator()
+        if not s.ucs or s.ucs=="unsupported" then text(gold,ucsHelp(s)) return end
+        text(dim,"Mode")
+        at(120)
+        draftMode=combo("ucsMode",draftMode,s.ucsCustom and {"Auto raid","Named","Default"} or {"Default"},192)
+        if s.ucsCustom then
+            ui.SameLine()
+            if button("Generate raid channel",215,"blue",s.preview) then
+                draftName,draftMode,automatic=p.sync("generate"),"Named",true
+            end
+        else text(gold,"Update Hailstone for Auto raid and named channels.") end
+        local invalid=false
+        if draftMode=="Auto raid" then
+            ui.TextWrapped("Quietly join your raid's channel and leave when the raid ends. The name follows the raid leader. A leader change resets hidden turns and offers.")
+            text(pale,s.ucsLeader and "Raid leader   "..s.ucsLeader or "Join a raid to connect. No shared channel fallback.")
+        elseif draftMode=="Default" then
+            ui.TextWrapped("Quietly join and leave the server's shared add-on channel. Listeners outside your raid may also be present.")
+            text(pale,"Server channel   "..(s.ucsDefault or "HSAddons"))
+        else
+            ui.TextWrapped("All healers choose Named and enter the same channel. Tell them the name yourself. Never enter a password here.")
+            text(dim,"Channel")
+            at(120)
+            ui.SetNextItemWidth(292*scale)
+            draftName=ui.InputText("##ucsName",draftName,65)
+            automatic=ui.Checkbox("Auto join & leave quietly",automatic)
+            if not automatic then
+                ui.TextWrapped("Joined only. Join the channel in UCS yourself first. Membership stays under your control.")
+            end
+            invalid=not s.ucsCustom or #draftName>24 or not draftName:match("^[A-Za-z][A-Za-z0-9]*$") or
+                draftName:lower()==s.ucsRoom
+            if invalid then text(gold,"Use 1-24 letters or digits starting with a letter. Avoid the server default.") end
+        end
+        ui.Separator()
+        local mode=draftMode=="Named" and not automatic and "Joined only" or draftMode
+        local blocked=invalid or s.preview or (mode~="Default" and not s.ucsCustom)
+        local function save(enabled)
+            if p.sync("ucsAudience",mode,{name=draftName,enabled=enabled}) then draftMode=nil end
+        end
+        if button(mode=="Joined only" and "Save & listen" or "Save & join",152,"main",blocked or s.ucs=="disabled") then save(true) end
+        ui.SameLine()
+        if button("Save only",118,"blue",blocked) then save(false) end
+        ui.SameLine()
+        if button("Discard",98) then resetChannel(s) end
+        text(dim,"Save only turns Hidden UCS off. Saving clears previous UCS offers and stops hidden rotations.")
+        text(dim,"Review your hidden hotbuttons after a change. Named channels have no automatic access control.")
     end
 
     local function routes(api,s)
         local options={"Tells","Raid","Group",hidden}
         if api.chat then
             for _,item in ipairs(api.chat.Filters(1) or {}) do
-                if item.id>=12 and item.id<=21 and item.name:lower()~=s.ucsRoom and item.name:match("^[a-zA-Z0-9_%-]+$") then
+                if item.id>=12 and item.id<=21 and item.name:lower()~=s.ucsRoom
+                    and item.name:lower()~=(s.ucsAudience or ""):lower() and item.name:match("^[a-zA-Z0-9_%-]+$") then
                     options[#options+1]=("/%d %s"):format(item.id-11,item.name)
                 end
             end
@@ -367,6 +434,14 @@ return function(u)
     return function(p,s,api,scale,requested,presetName)
         local v=p.sync("view")
         if not v then return end
+        if not route then
+            route=s.ucsEnabled and (s.ucsCustom or s.ucsIssue) and hidden or "Tells"
+            presetRoute=route
+        end
+        if scope~=s.ucsScope then
+            scope=s.ucsScope
+            draftMode,confirmation,review,saved,feedback=nil,nil,nil,nil,nil
+        end
         if plan~=s.revision then
             plan,review,saved,feedback,confirmation=s.revision,nil,nil,nil,nil
         end
@@ -384,13 +459,18 @@ return function(u)
             if requested=="Presets" then selected,names=presetName,nil end
         end
         if v.channel then p.sync("channel",listed(routes(api,s),v.channel)) end
-        for i,label in ipairs({"Distribute","Inbox","My set","Presets"}) do
+        for i,label in ipairs({"Distribute","Inbox","My set","Presets","UCS channel"}) do
             if i>1 then ui.SameLine() end
-            if button(label,119,tab==label and "blue" or nil) then shift(label) end
+            if button(label,i==5 and 110 or 93,tab==label and "blue" or nil) then shift(label) end
         end
         ucsSwitch(p,s)
         ui.Separator()
-        if tab=="Distribute" then distribute(p,s,v,api,scale)
+        if s.ucsMode then
+            text(s.ucs=="ready" and green or dim,s.ucsMode.."   /   "..audience(s))
+            if s.ucsIssue or tab=="UCS channel" then ui.TextWrapped(ucsHelp(s)) end
+        end
+        if tab=="UCS channel" then channelSettings(p,s,scale)
+        elseif tab=="Distribute" then distribute(p,s,v,api,scale)
         elseif tab=="Inbox" then inbox(p,s,v,scale)
         elseif tab=="Presets" then presets(p,s,v,api,scale)
         else mySet(p,s,v,api,scale) end

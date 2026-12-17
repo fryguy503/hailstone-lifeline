@@ -193,6 +193,7 @@ async function run(browser) {
   };
   await checkWidths("Sync");
   assert.equal(await reply("Aldren"), "Not sent");
+  await choose("Send via", "Tells");
   await click("Distribute hotkeys");
   await click("Review for Liora");
   await click("Accept plan");
@@ -398,6 +399,7 @@ async function run(browser) {
   await page.clock.fastForward(4200);
   assert.ok(await banner.isHidden());
   await click("Sync");
+  await choose("Send via", "Group");
   await click("Distribute hotkeys");
   assert.match(await banner.innerText(), /Liora shared hotkeys/);
   await click("Sentinel alerts");
@@ -461,6 +463,7 @@ async function run(browser) {
   await click("Confirm delete");
   assert.equal(await page.locator(".preset-list button").count(), 1);
   await click("Share preset");
+  await choose("Share via", "Tells");
   await choose("Recipient", "Elowen");
   await click("Review delivery");
   await checkWidths("Preset delivery");
@@ -504,13 +507,47 @@ async function run(browser) {
 
   await page.goto(pathToFileURL(resolve(__dirname, "../index.html")).href + "#sync");
   await page.reload();
-  await choose("Send via", "Hidden UCS");
+  assert.equal(await page.locator("#route").inputValue(), "Hidden UCS");
+  assert.match(await text(".sync-channel"), /Auto raid .*LLRaid0fdcd19c/);
+  assert.ok(await button("Distribute hotkeys").isEnabled());
+  await page.locator("#ucs-enabled").uncheck();
+  assert.ok(await button("Distribute hotkeys").isDisabled());
+  await page.locator("#ucs-enabled").check();
+  await click("Hidden UCS settings");
+  await checkWidths("Auto raid settings");
+  await choose("Raid leader", "No raid");
+  await click("Save & join");
+  assert.match(await text(".sync-channel"), /Waiting for a raid leader/);
   assert.ok(await button("Distribute hotkeys").isDisabled());
   await click("Hidden UCS settings");
-  await checkWidths("Mock UCS opt-in");
-  await page.getByRole("checkbox", {name: "Liora", exact: true}).check();
-  await page.getByRole("checkbox", {name: "Aldren", exact: true}).check();
-  await click("Apply mock settings");
+  await choose("Raid leader", "Liora");
+  await click("Generate raid channel");
+  const room = page.getByLabel("Channel name", {exact: true});
+  const generated = await room.inputValue();
+  assert.match(generated, /^LL[0-9a-f]{8}$/);
+  await room.fill("HSAddons");
+  assert.ok(await button("Save & join").isDisabled());
+  await room.fill(generated);
+  await page.getByLabel("Auto join & leave quietly").uncheck();
+  await checkWidths("Joined only channel settings");
+  await click("Save & listen");
+  assert.match(await text(".sync-channel"), /not joined/);
+  assert.ok(await button("Distribute hotkeys").isDisabled());
+  await click("Hidden UCS settings");
+  await page.getByLabel("Simulate existing UCS membership").check();
+  await click("Save & listen");
+  assert.match(await text(".sync-channel"), /8 listening/);
+  await click("Hidden UCS settings");
+  await choose("Mode", "Default");
+  await click("Save only");
+  assert.match(await text(".sync-channel"), /HSAddons/);
+  assert.ok(await button("Distribute hotkeys").isDisabled());
+  await click("Hidden UCS settings");
+  await choose("Mode", "Auto raid");
+  for (const name of ["Nysera", "Caelis", "Mira", "Brom", "Elowen", "Torvik"]) {
+    await page.getByRole("checkbox", {name, exact: true}).uncheck();
+  }
+  await click("Save & join");
   await checkWidths("Hidden sync");
   await click("Distribute hotkeys");
   assert.match(await text("dialog"), /Liora, Aldren/);

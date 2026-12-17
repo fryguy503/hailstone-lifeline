@@ -2,6 +2,9 @@
 local M = {}
 M.styles = {"Timed CCH", "Staggered CCH", "Call relay", "Fast tank", "Group heal", "Spot heal", "HoT", "Cure"}
 M.hidden = "Hidden UCS"
+function M.validRoom(name)
+    return type(name)=="string" and #name<=24 and name:match("^[A-Za-z][A-Za-z0-9]*$")~=nil
+end
 M.channels = {"Raid", "Group", "Tell next", "Silent", M.hidden}
 -- The chat client supplies the speaker. These literals also narrow the host's chat events.
 M.calls = {heal="Healing ", skip="Skipping ", relay="Handoff for ", sos="Extra heals needed on "}
@@ -171,7 +174,8 @@ function M.new(host, saved)
     end
 
     local function tag()
-        return M.tag(p.tag .. "|" .. e.me .. "|" .. p.c.spell)
+        local scope=p.c.channel==M.hidden and host.ucsScope and "|"..host.ucsScope or ""
+        return M.tag(p.tag .. "|" .. e.me .. "|" .. p.c.spell .. scope)
     end
     local function callText(kind,index,legacySender)
         index=index or e.index
@@ -191,7 +195,7 @@ function M.new(host, saved)
     local function chat(kind,index)
         local channel=p.c.channel
         if channel=="Silent" then return end
-        if channel==M.hidden then return M.hidden.."  /  "..callText(kind,index) end
+        if channel==M.hidden then return M.hidden.."  /  "..(host.ucsAudience or "").."  /  "..callText(kind,index) end
         local prefix=channel=="Raid" and "/rsay" or channel=="Group" and "/gsay" or "/tell "..nextName(index)
         if M.joined(channel) then
             -- Previews can show a logical name before the player joins. Only a resolved /n may be sent.
@@ -253,10 +257,11 @@ function M.new(host, saved)
     function e.snapshot()
         e.tick()
         local lookup=host.lookup and host.lookup(e.config.channel)
-        if not e.visible then return {visible=false,lookup=lookup,ucsRoom=host.ucsRoom} end
+        if not e.visible then return {visible=false,lookup=lookup,ucsRoom=host.ucsRoom,ucsAudience=host.ucsAudience} end
         local s = {visible=true, me=e.me, preview=e.preview, styles=M.styles, channels=M.channels,
             ucs=host.ucsStatus and host.ucsStatus() or "unsupported", ucsEnabled=host.ucsEnabled==true,
-            ucsRoom=host.ucsRoom,
+            ucsRoom=host.ucsRoom, ucsMode=host.ucsMode, ucsAudience=host.ucsAudience, ucsDefault=host.ucsDefault,
+            ucsCustom=host.ucsCustom, ucsLeader=host.ucsLeader, ucsScope=host.ucsScope, ucsIssue=host.ucsIssue,
             config=e.config, revision=e.revision, message=e.message, events=e.events, configured=p ~= nil,
             mode=e.mode, left=e.left, status=e.status, covering=e.covering, roster=e.roster or {},
             gems=e.gems or {}, current=e.current or "", zone=e.zone, compact=e.config.compact,

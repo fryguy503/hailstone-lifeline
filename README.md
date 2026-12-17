@@ -10,7 +10,7 @@ Lifeline coordinates healing in Hailstone’s **Modern** UI. The add-on accepts 
 
 Use the add-on manager so Hailstone chooses the right script folder for your version. The server must allow player scripts, Lifeline’s capabilities and the individual commands. Lifeline has a Modern UI window only. The Gamepad pack has no Lifeline window.
 
-**New in 0.5.0** — [Hidden UCS](#hidden-ucs) keeps sync data out of the chat window on supported clients. Installing Lifeline alone cannot add UCS support to an older client. Until your server enables the feature and your team has a compatible Hailstone build, use normal chat sharing.
+**New in 0.5.1** — [Hidden UCS](#hidden-ucs) can quietly join a separate channel for each raid. Your team needs a Hailstone build with per-add-on channels and a server that permits them. Installing Lifeline alone cannot add this support. Regular chat sharing is still available.
 
 ## Set up a heal
 
@@ -83,24 +83,40 @@ The chat format `[LL SY1]` carries validated plan fields, a revision and a check
 
 ### Hidden UCS
 
-Hidden UCS uses the server’s Universal Chat Service to reach players on separate computers, including players in other zones. Every participant needs Lifeline 0.5.0 or later and a Hailstone build with the add-on UCS API. There is no separate relay to install.
+Hidden UCS uses the server’s Universal Chat Service to reach players on separate computers, including players in other zones on the same server. For **Auto raid**, **Named** and **Joined only**, every participant needs Lifeline 0.5.1 or later and a Hailstone build with per-add-on channels. Clients with the original UCS API support the shared **Default** channel.
 
-**Server owners** — The service defaults off. In the server’s `client_files/hailstone.cfg`, enable the shared channel and choose its name. Use the same channel for all add-ons. Keep player scripts, Lifeline, its capabilities and UCS chat permission enabled.
+**Server owners** — Enable the service in `client_files/hailstone.cfg`. Set `allow_custom = on` for separate raid or team channels. `channel` sets the shared Default channel. Keep player scripts, Lifeline, its capabilities and UCS chat permission enabled.
 
 ```ini
 [addon_ucs]
 enabled = on
+allow_custom = on
 channel = HSAddons
 ```
 
 **Players**
 
-1. Each player opens `/lifeline sync`, checks **Hidden UCS** and waits for **ready**. Hailstone manages the channel. You do not need to type `/join`. Joining uses a regular UCS channel slot. Lifeline saves this choice per character and server. Receiving a plan or preset never enables it.
+1. Open `/lifeline sync` and check the audience and status. New characters on a compatible client start with **Auto raid** enabled. Join a raid and wait for **ready**. Older saved choices, including opting out, are preserved. For a previous shared-channel setup, open **UCS channel**, choose **Auto raid** and press **Save & join** on each client.
 2. Outside a raid, enter the sender’s character name in **Sync → Inbox** and choose **Set coordinator**. Inside a raid this is optional. A set name restricts offers to that player.
 3. The coordinator chooses **Hidden UCS** under **Sync → Distribute → Share via** or **Sync → Presets → Send via**, checks the preview and confirms. Recipients review and accept or dismiss each offer. Accept, decline and readiness replies to a hidden hotkey offer go over UCS. Presets never send replies.
 4. To keep group or raid calls readable, leave **Setup → Timing & calls → Call channel** on Group or Raid. For handoffs without a chat line, choose **Hidden UCS** here too and share that plan. Each healer checks **Follow matching calls** and starts the rotation. Lifeline checks the sender, plan code and expected handoff. Only a player press can heal, skip, relay or request help.
 
-**Who can see the data** — Hidden means omitted from normal Hailstone chat. The server and anyone listening to this channel can see the data, including the roster, spell, targets and replies. A hotkey offer appears only for listed players who trust the sender. All listeners who trust the sender can review a shared preset. Use tells for a single recipient. Never send secrets.
+#### Choose the audience in Sync → UCS channel
+
+| Choice | How it works |
+| --- | --- |
+| **Auto raid** | Each client derives the same channel name from the raid leader. Lifeline listens only to current raid members. A leadership change moves the team to the new leader’s channel. Leaving the raid ends the subscription. Without a leader, Lifeline waits. No invite or character names go to visible chat. |
+| **Named** | Enter the same name on each client. Use 1–24 English letters or digits starting with a letter. **Generate raid channel** suggests a fresh name for your team. Share it yourself and choose **Save & join**. **Auto join & leave quietly** starts checked. |
+| **Joined only** | Choose **Named**, uncheck **Auto join & leave quietly**, and choose **Save & listen**. Manually join the UCS channel first. Hailstone leaves membership under your control. |
+| **Default** | Use the shared channel configured by the server. Other teams and add-ons may also be listening. |
+
+**Save only** stores the selection with Hidden UCS off. Clear the **Hidden UCS** checkbox at any time to stop listening. Settings apply per character and server profile. Receiving plans never changes membership. Automatic membership uses a normal UCS slot. Hailstone manages it while needed and may keep a channel that the player or another add-on still uses.
+
+When changing channels or raid leaders, check the new audience before sharing again. Old UCS offers, pending sends and readiness replies are cleared. Hidden rotations stop. Review and replace old hidden-call hotbuttons after upgrading or changing channels, then restart the rotation. Regular group or raid hotbuttons can stay in place.
+
+**Privacy** — Hidden means omitted from normal Hailstone chat. Even a generated name or a leader-based name can be guessed. The server and anyone listening can read the roster, spells, targets and replies. A hotkey offer appears only for listed players who trust the sender. A shared preset can reach any trusted listener. Use tells to send to a single person. For restricted access, have the server enforce password or invitation rules and choose **Joined only**. If your UCS server supports password-protected channels, the manual command is `/join TeamName:password` with both values replaced. Enter only the channel name in Lifeline. Never put a password in a preset or chat message.
+
+**Custom channel status** — **Not joined** means you still need to join manually. **Restricted** means the server disallows this choice. **No raid** means no leader is available. If a channel or API changes, review the selection and save again. Lifeline never silently switches a custom choice to the shared channel.
 
 **If it fails** — Check the status in Sync. Update an unsupported client, ask the server owner about **disabled**, free a UCS channel slot for **full**, or wait for a connection if **joining** or **offline**. Turn Hidden UCS off and on after a failed join. To stop using it, choose a different call channel and clear the checkbox. A failed send never redirects to visible chat. If a hidden call channel is unavailable, Lifeline blocks the press before targeting. If the cast was already requested and the call fails, notify the next healer yourself. Missing calls may require a manual timer adjustment.
 
@@ -155,6 +171,6 @@ Download and extract the [source archive](https://github.com/fryguy503/hailstone
 - To verify the fallback, build `tests/sentinel_kit_test.cpp` with Sentinel 1.0.2’s `src/engine.cpp`, C++20 and its `src` and `vendor` include paths. Pipe `extras/sentinel-1.0.2.json` to the executable. The companion Sentinel branch tests the notification service in its own SDK harness.
 - Run `node --test tests/model.test.js` for the companion. `node tests/browser.cjs` needs Playwright and Chrome.
 - On Windows, run `./tests/Preview.ps1 -ClientDir <Hailstone-runtime> -GameDir <game-assets> -Mode full` with PowerShell 7.4 or newer. Modes include `full`, `compact`, `hotkeys`, `setup`, `team`, `plan`, `presets`, `spot`, `continuous`, `sync`, `review` and `alerts`. The isolated Hailstone viewer runs the actual Lua view against a fixed synthetic state. Each run stages a temporary runtime and PNG under ignored `checks/`. Keep game imagery out of source control.
-- Rebuild with `./Package.ps1 -ClientSource <hailstone-client-checkout>`. This reads Hailstone’s `tools/make_addon.py` from `upstream/main` and creates an unsigned package under `release/unsigned/`. Maintainers can pass `-Signer` and `-SigningKey` with the existing Hailstone signer and Lifeline key outside the checkout. This verifies both signatures and updates the [repository manifest](hailstone-addon.txt). Publish the signed `hailstone-addon.txt` and ZIP from `release/v0.5.0/` together. The repository manifest uses absolute download URLs.
+- Rebuild with `./Package.ps1 -ClientSource <hailstone-client-checkout>`. This reads Hailstone’s `tools/make_addon.py` from `upstream/main` and creates an unsigned package under `release/unsigned/`. Maintainers can pass `-Signer` and `-SigningKey` with the existing Hailstone signer and Lifeline key outside the checkout. This verifies both signatures and updates the [repository manifest](hailstone-addon.txt). Publish the signed `hailstone-addon.txt` and ZIP from `release/v0.5.1/` together. The repository manifest uses absolute download URLs.
 
-The baseline implementation follows [Hailstone f0ece3a0](https://github.com/projecthailstone/hailstone-client/tree/f0ece3a0e6f566929a8459edd2d244167562ef63) and its [script API](https://github.com/projecthailstone/hailstone-client/blob/f0ece3a0e6f566929a8459edd2d244167562ef63/docs/scripting-reference.md), [plugin windows](https://github.com/projecthailstone/hailstone-client/blob/f0ece3a0e6f566929a8459edd2d244167562ef63/docs/plugins.md) and [social API](https://github.com/projecthailstone/hailstone-client/blob/f0ece3a0e6f566929a8459edd2d244167562ef63/docs/ui-api-reference.md). The manifest requests read, commands, target, actions, chat, events and UI access and the Me, Spawn and Target TLOs. Ordinary chat sync works without Hidden UCS. The optional Hidden UCS integration detects `hailstone.ucs_status`, `hailstone.ucs_subscribe` and `hailstone.ucs_send` at runtime and uses existing `events` and `chat` permissions.
+The baseline implementation follows [Hailstone f0ece3a0](https://github.com/projecthailstone/hailstone-client/tree/f0ece3a0e6f566929a8459edd2d244167562ef63) and its [script API](https://github.com/projecthailstone/hailstone-client/blob/f0ece3a0e6f566929a8459edd2d244167562ef63/docs/scripting-reference.md), [plugin windows](https://github.com/projecthailstone/hailstone-client/blob/f0ece3a0e6f566929a8459edd2d244167562ef63/docs/plugins.md) and [social API](https://github.com/projecthailstone/hailstone-client/blob/f0ece3a0e6f566929a8459edd2d244167562ef63/docs/ui-api-reference.md). The manifest requests read, commands, target, actions, chat, events and UI access and the Me, Spawn and Target TLOs. Ordinary chat sync works without Hidden UCS. The optional Hidden UCS integration detects `hailstone.ucs_status`, `hailstone.ucs_subscribe`, `hailstone.ucs_send` and `hailstone.ucs_channel` at runtime and uses existing `events` and `chat` permissions.

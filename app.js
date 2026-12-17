@@ -20,7 +20,7 @@ const sim = new Lifeline();
 let compact = location.hash === "#compact";
 let plain = location.hash === "#plain";
 let tab = location.hash === "#sync" ? "sync" : plain ? "hotbuttons" : "chain";
-let route = "Tells";
+let route = Lifeline.ucs;
 let owner = sim.active;
 let type = "heal";
 let backupSlot = sim.scheduled;
@@ -258,14 +258,21 @@ function sync() {
       <div class="sync-row labels"><span>Healer</span><span>Assignment</span><span>${direct ? "Local spell" : "Next call"}</span><span>Reply</span></div>
       ${rows}
       <p class="sync-hint">${icon(stale ? "loop" : "chat", 15)}<span>${blocked
-        ? "Enable mock UCS for Liora and another assigned healer before sending."
+        ? sim.ucsStatus === "no raid" ? "Join a raid or choose a different UCS channel."
+        : sim.ucsStatus === "not joined" ? "Join the named channel first. Check UCS channel to simulate membership."
+        : "Enable Hidden UCS for Liora and another assigned healer before sending."
         : stale
         ? "Plan changed. Redistribute to request a new review. Old buttons stay disabled."
-        : hidden ? "Hidden UCS shares plans and replies with all listeners in this rehearsal."
+        : hidden ? "All listeners can read plans and replies. Choose the call channel separately in Setup."
         : sent ? "Review as each healer. Mark ready after setup."
         : "Each healer reviews the plan and builds their own hotkeys."}</span>
-        <button data-act="ucs" aria-label="Hidden UCS settings">Mock UCS · ${listeners ? listeners + " ready" : "Off"}</button>
       </p>
+      <div class="sync-channel">
+        <label class="check"><input type="checkbox" id="ucs-enabled" ${sim.ucsEnabled ? "checked" : ""}>Hidden UCS</label>
+        <span>${sim.ucsMode} · <b>${sim.ucsAudience || "Waiting for a raid leader"}</b></span>
+        <small class="${sim.ucsStatus === "ready" ? "good" : "warn"}">${sim.ucsStatus === "ready" ? listeners + " listening" : sim.ucsStatus}</small>
+        <button data-act="ucs" aria-label="Hidden UCS settings">UCS channel</button>
+      </div>
     </div>
   </section>`;
 }
@@ -523,18 +530,78 @@ function show(title, html, submit = "") {
 }
 
 function mockUcsSettings() {
-  show("Hidden UCS settings", `<p>Simulate who opted in. These choices only affect this browser session. No server connection is made.</p>
+  const manual = sim.ucsMode === "Joined only";
+  const leaders = ["No raid", ...sim.people.map(p => p.name)];
+  show("UCS channel", `<div class="ucs-row">
+      <label>Mode<select name="mode">${options(Lifeline.ucsModes, manual ? "Named" : sim.ucsMode)}</select></label>
+      <button type="button" id="generate-room">${icon("loop", 15)}Generate raid channel</button>
+    </div>
+    <div id="raid-room">
+      <label>Raid leader<select name="leader">${options(leaders, sim.raidLeader || "No raid")}</select></label>
+      <p>Join quietly when a raid forms. A new leader changes the channel. Leave automatically when the raid ends.</p>
+    </div>
+    <div id="named-room">
+      <label>Channel name<input name="room" autocomplete="off" maxlength="64" value="${sim.ucsName}"></label>
+      <p>Give the same name to each healer. Never enter a password here.</p>
+      <label class="check"><input type="checkbox" name="automatic" ${manual ? "" : "checked"}>Auto join &amp; leave quietly</label>
+      <label class="check" id="joined-room"><input type="checkbox" name="joined">Simulate existing UCS membership</label>
+    </div>
+    <div class="ucs-summary" aria-live="polite"><b></b><p></p></div>
+    <div class="ucs-listeners"><h3>Simulated listeners</h3>
     <div class="fields">${sim.people.map(p => `<label class="check">
       <input type="checkbox" name="subscriber" value="${p.name}" ${sim.mockUcs.has(p.name) ? "checked" : ""}>
-      ${p.name}${p.status === "Offline" ? " · offline" : ""}</label>`).join("")}</div>
-    <p>All listeners can read shared data. In game, each healer opts in separately on a supported client and server. Choose the call channel independently in Setup.</p>`,
-    "Apply mock settings");
-  $("dialog form").onsubmit = event => {
+      ${p.name}${p.status === "Offline" ? " · offline" : ""}</label>`).join("")}</div></div>
+    <p>Saving clears hidden offers and stops hidden rotations. Save only keeps UCS off. No messages leave this rehearsal.</p>`,
+    "Save & join");
+  const form = $("dialog form");
+  const {mode, leader, room, automatic, joined} = form.elements;
+  const save = form.querySelector('[type="submit"]');
+  const off = document.createElement("button");
+  off.textContent = "Save only";
+  save.after(off);
+  const raid = () => leader.value === "No raid" ? "" : leader.value;
+  const selectedMode = () => mode.value === "Named" && !automatic.checked ? "Joined only" : mode.value;
+  function update() {
+    const named = mode.value === "Named", auto = mode.value === "Auto raid";
+    const listen = selectedMode() === "Joined only";
+    const invalid = named && !Lifeline.validRoom(room.value);
+    $("#raid-room").hidden = !auto;
+    $("#named-room").hidden = !named;
+    $("#joined-room").hidden = !listen;
+    const preview = auto ? Lifeline.raidRoom(raid()) : named ? room.value : Lifeline.ucsDefault;
+    $(".ucs-summary b").textContent = invalid ? "Choose a channel name" : preview || "Waiting for a raid leader";
+    $(".ucs-summary p").textContent = invalid ? "Use 1–24 letters or digits, starting with a letter. Choose Default for HSAddons."
+      : auto ? (preview ? "Only raid members’ messages are accepted. Other listeners can still read them." : "No fallback to a public channel.")
+      : listen ? "Joined only. Manage membership yourself in UCS, including passwords or invitations."
+      : named ? "Listeners can read all data. A generated name does not control access."
+      : "Server default. Everyone listening can read shared data, including players outside the raid.";
+    save.textContent = listen ? "Save & listen" : "Save & join";
+    off.disabled = save.disabled = invalid;
+  }
+  const membership = () => { joined.checked = sim.mockJoined.has(room.value.toLowerCase()); };
+  room.oninput = () => { membership(); update(); };
+  form.onchange = update;
+  $("#generate-room").onclick = () => {
+    mode.value = "Named";
+    room.value = sim.generateRoom();
+    automatic.checked = true;
+    membership();
+    update();
+    room.select();
+  };
+  membership();
+  update();
+  form.onsubmit = event => {
     event.preventDefault();
+    if (!sim.setUcsChannel(selectedMode(), room.value, event.submitter !== off, raid())) return;
+    if (sim.ucsMode === "Joined only") {
+      const key = room.value.toLowerCase();
+      if (joined.checked) sim.mockJoined.add(key);
+      else sim.mockJoined.delete(key);
+    }
     sim.setMockUcs(new FormData(event.target).getAll("subscriber"));
-    for (const [who, offer] of library.inbox)
-      if (offer.via === Lifeline.ucs && !sim.mockUcs.has(who)) library.inbox.delete(who);
-    sim.log("Mock UCS settings updated. No plans sent.");
+    sim.log("Hidden UCS · " + sim.ucsStatus + ". " + (sim.plan.channel === Lifeline.ucs
+      ? "Review hidden hotbuttons and restart the rotation." : "No plans sent."));
     modal.close();
     render();
   };
@@ -542,7 +609,7 @@ function mockUcsSettings() {
 
 function reviewHiddenDistribution() {
   const selected = sim.recipients.filter(name => sim.ucsReady(name));
-  show("Share via Hidden UCS", `<p>Simulated recipients · ${selected.join(", ")}</p>
+  show("Share via Hidden UCS", `<p>${sim.ucsMode} · <b>${sim.ucsAudience}</b></p><p>Simulated recipients · ${selected.join(", ")}</p>
     <p>This shares the plan with all mock listeners. Only assigned healers get an offer. Replies use the same shared channel.</p>
     <p>Rotation calls still use <b>${sim.plan.channel}</b>. No messages leave this browser.</p>`, "Confirm send");
   $("dialog form").onsubmit = event => {
@@ -684,7 +751,7 @@ function callsChoices({plan, order}) {
     Group: "Only your group sees these messages.",
     "Joined channel": "Join on each character with /join. Check your local channel number with /list.",
     "Tell next": "Only the next healer receives the call.",
-    [Lifeline.ucs]: "Enable mock UCS for each healer in Sync. Handoffs use the shared data channel without a chat command.",
+    [Lifeline.ucs]: "Handoffs use the UCS channel in Sync. Each healer must be listening. No chat command is sent.",
     Silent: "Keep the display local. No chat, including emergency calls."
   };
   const numeric = (key, label, min = .5) => `<label>${label}<input name="${key}" type="number" min="${min}" max="60" step=".001" required value="${plan[key]}"></label>`;
@@ -766,7 +833,7 @@ function timingReview(plan) {
 
 function settings(openLibrary = false) {
   let draft, step = 0, source = "", selected = "", action = "", notice = "";
-  let offer, delivery = "Tells", recipient;
+  let offer, delivery = Lifeline.ucs, recipient;
   let scope;
   function load({plan, order, backup, name}) {
     const target = plan.target || Lifeline.tanks[0];
@@ -792,6 +859,8 @@ function settings(openLibrary = false) {
     if (plan.style === "paired" && order.length < 4) return [1, "Add at least four healers for two rotations."];
     if (plan.channel === "Joined channel" && !/^[A-Za-z0-9_-]{1,64}$/.test(plan.channelName))
       return [2, "Use only letters, numbers, underscores and hyphens in a channel name."];
+    if (plan.channel === "Joined channel" && sim.reservedRoom(plan.channelName))
+      return [2, "This channel carries add-on data. Pick Hidden UCS or another joined channel."];
     if (sim.preset(edited())) return;
     if (plan.style === "stagger") return [2, "Enter one gap per slot and an opening delay, each from 0.5 to 60 seconds."];
     if (plan.style === "continuous") return [2, "Use 0 to 60 seconds for each time, a positive cast and at least 0.5 seconds between turns."];
@@ -954,7 +1023,7 @@ function settings(openLibrary = false) {
     const blocked = hidden && (!sim.ucsReady(presetOwner) || !peers.length);
     if (!peers.includes(recipient)) recipient = peers[0];
     const tell = delivery === "Tells";
-    const destination = tell ? "a tell to " + recipient : delivery;
+    const destination = tell ? "a tell to " + recipient : hidden ? delivery + " · " + sim.ucsAudience : delivery;
     const fields = confirm ? `<p>From ${presetOwner} via ${destination}. ${tell ? "Only this healer receives a copy." : "Everyone listening can see this preset."}</p>`
       : `<div class="setup-pair">${choice("via", "Share via", Lifeline.routes, delivery)}
         ${tell ? choice("recipient", "Recipient", peers, recipient) : "<p>Everyone listening can see the preset.</p>"}</div>`;
@@ -1222,6 +1291,10 @@ panel.onchange = ({target}) => {
   if (target.dataset.plain) return;
   if (target.dataset.status) sim.setStatus(target.dataset.status, target.value);
   if (target.id === "route") route = target.value;
+  if (target.id === "ucs-enabled") {
+    sim.setUcsChannel(sim.ucsMode, sim.ucsName, target.checked);
+    sim.log("Hidden UCS · " + sim.ucsStatus + ". No plans sent.");
+  }
   if (target.id === "owner") {
     owner = target.value;
     if (sim.style.direct && !plain) sim.player = owner;

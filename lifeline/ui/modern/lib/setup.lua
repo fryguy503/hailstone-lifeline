@@ -248,7 +248,7 @@ return function(u)
             if (chain or (v~="Tell next" and v~="Hidden UCS")) and (not isRelay(edit) or v~="Silent") then choices[#choices+1]=v end
         end
         local joined=false
-        for _,row in ipairs(u.rooms(api,s.ucsRoom)) do
+        for _,row in ipairs(u.rooms(api,s.ucsRoom,s.ucsAudience)) do
             choices[#choices+1]=row.name
             if row.name:lower()==edit.channel:lower() then joined=true end
         end
@@ -262,7 +262,7 @@ return function(u)
             hint("Move the timer when the expected healer calls. A call never casts.")
         end
         if edit.channel=="Hidden UCS" then
-            text(s.ucs=="ready" and green or gold,"Hidden UCS  /  "..(s.ucs or "unsupported"))
+            text(s.ucs=="ready" and green or gold,"Hidden UCS  /  "..(s.ucs or "unsupported").."  /  "..(s.ucsAudience or ""))
             if s.ucs~="ready" then hint("Presses are blocked until ready. Check Sync or choose another channel.") end
         else text(blue,"For a custom channel, use /join first, then pick its @name.") end
     end

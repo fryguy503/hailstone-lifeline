@@ -450,7 +450,20 @@ p b { color: var(--text); }
 .ack, .sync-hint, .sync-banner, .sync-banner span { display: flex; align-items: center; gap: 7px; }
 .sync-hint { background: #0b121d; padding: 11px 15px; border-top: 1px solid var(--line); }
 .sync-hint span { flex: 1; }
-.sync-hint button { flex: none; min-height: 29px; font-size: 13px; padding: 4px 9px; }
+.sync-channel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 15px;
+  padding: 8px 15px;
+  border-top: 1px solid var(--line);
+  background: #131d2b;
+  font-size: 13px;
+}
+.sync-channel span { flex: 1 1 190px; color: var(--muted); overflow-wrap: anywhere; }
+.sync-channel b { color: var(--heading); }
+.sync-channel small { font-size: 13px; }
+.sync-channel button { margin-left: auto; min-height: 29px; padding: 4px 9px; }
 .sync-hint svg, .slot-info, .timing output { color: var(--heading); }
 .sync-banner {
   padding: 8px 13px;
@@ -486,6 +499,14 @@ label:not(.status) { display: grid; gap: 5px; color: var(--muted); font-size: 13
 label select, label input { width: 100%; min-width: 0; color: var(--text); font-size: 14px; }
 label.check { display: flex; gap: 9px; align-items: center; cursor: pointer; color: var(--text); }
 .check input { min-height: auto; width: 16px; height: 16px; accent-color: var(--accent); }
+.ucs-row { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
+.ucs-row label { flex: 1 1 126px; }
+.ucs-row button { flex: 1 1 188px; color: var(--heading); }
+#named-room, #raid-room, .ucs-listeners { display: grid; gap: 9px; }
+#named-room p, #raid-room p, .ucs-summary p, .ucs-listeners + p { font-size: 13px; color: var(--muted); }
+.ucs-summary { padding: 10px 12px; background: var(--well); border-left: 2px solid var(--accent); }
+.ucs-summary b { display: block; margin-bottom: 4px; color: var(--heading); overflow-wrap: anywhere; }
+.ucs-listeners .fields { grid-template-columns: repeat(auto-fit, minmax(95px, 1fr)); gap: 8px; }
 #order > div { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--line); min-height: 42px; }
 #order .who { flex: 1; margin-left: 6px; }
 [role=alert]:empty { display: none; }

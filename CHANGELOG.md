@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1 (unreleased)
+
+- New characters on supported clients use Auto raid for quiet UCS membership. Join the raid leader’s channel automatically and leave it when the team disbands. Previous opt-outs and shared-channel choices are preserved.
+- Choose Auto raid, Named, Joined only or the server’s Default in Sync → UCS channel. Generate a team name or enter one yourself. No automatic invite is sent.
+- Changing the audience clears old UCS offers and replies and stops hidden rotations. Review hidden-call buttons after upgrading or switching rooms. Regular chat buttons stay usable.
+- Separate audiences require Hailstone’s per-add-on UCS API and server permission for custom channels. A hidden channel does not guarantee privacy.
+
 ## 0.5.0
 
 - Enable Hidden UCS per character in Sync to share presets and hotkeys and collect readiness replies outside the chat window. Requires a compatible Hailstone build and server opt-in. The channel is shared and anyone listening can read its data.

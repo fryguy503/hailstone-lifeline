@@ -77,8 +77,8 @@ local function row(p,who)
     end
     return r
 end
-local function drafts(engine,c,me)
-    local test=engine.new({me=me},c)
+local function drafts(engine,c,host)
+    local test=engine.new({me=host.me,ucsScope=host.ucsScope,ucsAudience=host.ucsAudience},c)
     local list={}
     for _,kind in ipairs({"heal","skip","sos"}) do
         local d=test.draft(kind)
@@ -101,13 +101,14 @@ return function(engine,host,state,library)
         return route==hidden or route=="Raid" or route=="Group" or route=="Tells" or numbered(route)
     end
     local function hiddenReady()
-        return host.ucsStatus and host.ucsStatus()=="ready" and type(host.sendUcs)=="function"
+        return host.ucsStatus and host.ucsStatus()=="ready" and type(host.sendUcs)=="function" and host.canSend(hidden)
     end
     local sync={}
     local current,raw,digest,revision,board
     local sent,queue,offer,accepted,presetOffer
     local trusted,partial,latest="",{},{}
     local nextSend,lastVersion=0,0
+    local generated=0
     local message="Review settings and recipients before sharing."
     local function report(text) message=text return false end
     local function checkRoute(route)
@@ -129,6 +130,20 @@ return function(engine,host,state,library)
         sync.cancel()
         dismiss()
         dismissPreset()
+    end
+    -- A room switch invalidates an old review even if the same leader shares the same plan there.
+    function sync.ucsChanged()
+        local hiddenPlan=state.config.channel==hidden
+        if queue and (queue.route==hidden or (hiddenPlan and queue.kind=="P")) then queue=nil end
+        for k,v in pairs(partial) do if v.route==hidden then partial[k]=nil end end
+        for k,v in pairs(latest) do if v.hidden then latest[k]=nil end end
+        if offer and (offer.route==hidden or offer.config.channel==hidden) then dismiss() end
+        if presetOffer and (presetOffer.route==hidden or presetOffer.config.channel==hidden) then dismissPreset() end
+        if sent and (sent.route==hidden or hiddenPlan) then sent=nil end
+        if accepted and (accepted.route==hidden or hiddenPlan) then accepted=nil end
+        if hiddenPlan then state.act("stop") end
+        message=hiddenPlan and "UCS changed. Rotation stopped. Review your buttons and restart." or
+            "UCS changed. Share again to collect fresh replies."
     end
     local function refresh()
         if revision==state.revision then return end
@@ -338,8 +353,10 @@ return function(engine,host,state,library)
         if kind=="T" then plan,title=decodePreset(engine,data,me)
         else plan=decode(engine,data,me) end
         if not plan or (kind=="P" and not assigned(plan,me)) then return end
-        latest[key]={version=version,id=id}
+        local scoped=isHidden or plan.c.channel==hidden
+        latest[key]={version=version,id=id,hidden=scoped}
         local ticket=key.."."..version.."."..id
+        if scoped and host.ucsScope then ticket=ticket.."."..host.ucsScope end
         local item={sender=sender,version=version,id=id,route=route,ticket=ticket,
             config=plan.c,cycle=plan.cycle,warning=plan.warning,expires=host.now()+lifetime}
         if kind=="T" then
@@ -347,7 +364,7 @@ return function(engine,host,state,library)
             presetOffer,state.presetInbox=item,sender
             message=sender.." shared a preset. Review it before saving a copy."
         else
-            item.raw,item.spell,item.slot,item.drafts=data,plan.c.spell,row(plan,me),drafts(engine,plan.c,me)
+            item.raw,item.spell,item.slot,item.drafts=data,plan.c.spell,row(plan,me),drafts(engine,plan.c,host)
             offer,state.inbox=item,sender
             message=sender.." shared hotkeys. Review before accepting."
             if state.alert then state.alert("offer",sender) end
@@ -368,16 +385,23 @@ return function(engine,host,state,library)
     end
     function sync.action(action,value,extra)
         if action=="view" then return view() end
+        if action=="generate" then
+            generated=generated+1
+            return "LL"..engine.tag(table.concat({me,host.now(),host.epoch and host.epoch() or os.time(),generated},"|"))
+        end
+        if action=="ucsAudience" then
+            if type(extra)~="table" or type(extra.enabled)~="boolean" or not host.setAudience
+                or not host.setAudience(value,extra.name,extra.enabled) then
+                return report("Channel not saved. Check the name, client and permissions.")
+            end
+            sync.ucsChanged()
+            return true
+        end
         if action=="ucs" then
             if type(value)~="boolean" or not host.setUcs or not host.setUcs(value) then
                 return report("Could not change Hidden UCS. Check your client and permissions.")
             end
-            if not value then
-                if queue and queue.route==hidden then sync.cancel() end
-                for k,v in pairs(partial) do if v.route==hidden then partial[k]=nil end end
-                if offer and offer.route==hidden then dismiss() end
-                if presetOffer and presetOffer.route==hidden then dismissPreset() end
-            end
+            if not value then sync.ucsChanged() end
             message=value and "Hidden UCS enabled. Anyone on this channel can read shared data." or
                 "Hidden UCS off. Review the call channel in Setup before using your plan."
             return true
@@ -436,7 +460,7 @@ return function(engine,host,state,library)
             c.spell=extra
             local changed=engine.parse(c,me)
             if not changed then return report("Check your local spell.") end
-            offer.config,offer.drafts=changed.c,drafts(engine,changed.c,me)
+            offer.config,offer.drafts=changed.c,drafts(engine,changed.c,host)
             message="Check your local spell and its timing before accepting."
             return true
         end

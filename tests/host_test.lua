@@ -17,6 +17,7 @@ local function clientFixture(name)
         gem=4, beneficial=true, ready=true, id=42, targetType="PC", targetName="Thorne"}
     local client = {RAID_PRESENT=1}
     function f.addUcs(status)
+        client.ucs_channel=nil
         f.ucs,f.frames=status,{}
         function client.ucs_status() return f.ucs end
         function client.ucs_subscribe(topic,handler)
@@ -33,6 +34,17 @@ local function clientFixture(name)
             return true
         end
     end
+    function f.addCustom(status)
+        f.addUcs(status or "ready")
+        f.leader=1
+        function client.ucs_channel(name,joinedOnly)
+            assert(not f.listener and type(joinedOnly)=="boolean")
+            assert((name=="" and not joinedOnly) or engine.validRoom(name))
+            if f.rejectChannel then return false,"unavailable" end
+            f.selected,f.joinedOnly=name,joinedOnly
+            return true
+        end
+    end
     function client.player() return p end
     function client.server() return {world=f.world,host=f.login} end
     function client.server_rule(section,key)
@@ -44,6 +56,10 @@ local function clientFixture(name)
         return {cast_time=9999,recovery_time=2400,recast_time=3000}
     end
     function client.raid()
+        if f.leader then
+            return {active=p.in_raid, leader=f.leader, name=f.names or {"Aldren","Liora","Mira"},
+                pct_mana={-1,-1,-1}, group={3,3,3}, flags={0,0,0}}
+        end
         return {active=p.in_raid, name={"Aldren"}, pct_mana={-1}, group={3}, flags={0}}
     end
     function client.eqstr(id, who, language, message)
@@ -114,6 +130,7 @@ local function clientFixture(name)
     f.host = modules.host(mq,client,engine)
     function f.start()
         f.events, f.patterns, f.listener = {}, {}, nil
+        f.selected,f.joinedOnly=nil,nil
         local co = coroutine.create(assert(loadfile("lifeline/init.lua","t",env)))
         function f.step(ms)
             f.ms = f.ms + ms
@@ -345,6 +362,155 @@ test("UCS opt-in is local to a character and server, survives reload and does no
     assert(not f.listener and not f.ui.snapshot().ucsEnabled and #f.commands==0 and #f.frames==0)
     f.ucs="disabled"
     assert(not f.ui.sync("ucs",true) and not f.listener)
+end)
+
+local function chooseUcs(f,mode,name,enabled)
+    return f.ui.sync("ucsAudience",mode,{name=name,enabled=enabled~=false})
+end
+test("Auto raid waits for a leader and quietly follows membership without a default fallback",function()
+    local f=clientFixture()
+    f.addCustom()
+    f.player.in_raid=false
+    f.start()
+    local s=f.ui.snapshot()
+    assert(s.ucsMode=="Auto raid" and s.ucsEnabled and s.ucs=="no raid" and not f.listener and not f.selected)
+    f.player.in_raid,f.leader=true,0
+    f.step(500)
+    assert(not f.listener and not f.selected)
+    f.leader=1
+    f.step(500)
+    local first="LLRaid"..engine.tag("aldren")
+    assert(f.listener and f.selected==first and not f.joinedOnly and f.ui.snapshot().ucsAudience==first)
+    local c=engine.defaults("Liora")
+    c.target,c.order,c.channel,c.follow="Thorne","Liora, Aldren","Hidden UCS",true
+    assert(f.ui.act("save",c))
+    f.ui.act("run")
+    local token=f.ui.snapshot().token
+    assert(f.ui.sync("send","Hidden UCS",f.ui.sync("view").id))
+    f.leader=3
+    f.command("heal",token) -- between the roster packet and next refresh
+    f.step(500)
+    assert(f.selected=="LLRaid"..engine.tag("mira") and f.listener and #f.frames==0)
+    assert(f.ui.snapshot().token~=token and f.ui.snapshot().mode=="Stopped")
+    assert(f.ui.sync("view").queued==0 and not f.ui.sync("view").version)
+    f.command("heal",token)
+    assert(#f.commands==0 and #f.frames==0)
+    f.player.in_raid=false
+    f.step(500)
+    assert(f.ui.snapshot().ucs=="no raid" and not f.listener and f.selected~="")
+    f.player.in_raid=true
+    f.step(500)
+    assert(f.listener and f.ui.sync("ucs",false))
+    f.start()
+    assert(not f.listener and not f.ui.snapshot().ucsEnabled and f.ui.snapshot().ucsMode=="Auto raid")
+    f.leader=2
+    f.step(500)
+    assert(not f.listener and #f.frames==0 and #f.commands==0)
+end)
+
+test("auto raid offers, reviews and acknowledgments cannot cross audiences",function()
+    local lead,peer=clientFixture("Aldren"),clientFixture()
+    for _,f in ipairs({lead,peer}) do f.addCustom() f.start() end
+    assert(lead.selected==peer.selected and lead.selected~="")
+    local c=engine.defaults("Aldren")
+    c.target,c.order,c.channel,c.follow="Thorne","Aldren, Liora","Hidden UCS",true
+    assert(lead.ui.act("save",c))
+    local id=lead.ui.sync("view").id
+    assert(lead.ui.sync("send","Hidden UCS",id))
+    lead.step(100)
+    local old=peer.listener
+    peer.names={"Aldren","Mira"}
+    peer.listener("Liora",lead.frames[1],"lifeline")
+    assert(not peer.ui.sync("view").offer)
+    peer.names=nil
+    peer.listener("Aldren",lead.frames[1],"lifeline")
+    local offer=assert(peer.ui.sync("view").offer)
+    assert(offer.drafts[1].chat:find(peer.selected,1,true))
+    assert(peer.ui.sync("accept",offer.ticket,true))
+    assert(peer.ui.draft("heal").token==offer.drafts[1].token)
+    lead.listener("Liora",peer.frames[1],"lifeline")
+    assert(lead.ui.sync("view").rows[2].status=="Accepted")
+    assert(chooseUcs(peer,"Named","Healers2"))
+    assert(not peer.ui.sync("ready",offer.ticket) and not peer.ui.sync("view").accepted)
+    old("Aldren",lead.frames[1],"lifeline")
+    assert(not peer.ui.sync("view").offer and #peer.frames==1)
+    assert(chooseUcs(lead,"Named","Healers2"))
+    assert(not lead.ui.sync("view").version)
+    assert(lead.ui.sync("send","Hidden UCS",id))
+    lead.step(1400)
+    assert(not lead.frames[2]:find("Healers2",1,true))
+    lead.listener("Liora",peer.frames[1],"lifeline")
+    assert(lead.ui.sync("view").rows[2].status=="Pending")
+    peer.listener("Aldren",lead.frames[2],"lifeline")
+    local second=assert(peer.ui.sync("view").offer)
+    assert(not peer.ui.sync("accept",offer.ticket,true))
+    assert(chooseUcs(peer,"Default",""))
+    assert(not peer.ui.sync("view").offer and not peer.ui.sync("decline",second.ticket))
+    assert(peer.selected=="" and peer.ui.snapshot().ucsMode=="Default" and #peer.commands==0)
+end)
+
+test("generated and joined-only choices are explicit, scoped and never become visible chat",function()
+    local f=clientFixture()
+    f.addCustom()
+    f.ucsRoom="ServerTeam"
+    f.start()
+    local before=f.selected
+    local name=f.ui.sync("generate")
+    assert(name:match("^LL%x+$") and name~=f.ui.sync("generate") and f.selected==before)
+    for _,invalid in ipairs({"","2team","/say","A B","Serverteam","Alpha:pass","A_B",string.rep("x",25)}) do
+        assert(not chooseUcs(f,"Named",invalid) and f.selected==before)
+    end
+    assert(chooseUcs(f,"Named",name,false) and not f.listener and f.selected==name)
+    f.start()
+    assert(f.selected==name and not f.listener and not f.joinedOnly)
+    assert(f.ui.sync("ucs",true) and f.listener)
+    assert(chooseUcs(f,"Joined only","OurTeam") and f.selected=="OurTeam" and f.joinedOnly)
+    f.ucs="not joined"
+    assert(f.ui.snapshot().ucs=="not joined")
+    local c=engine.defaults("Liora")
+    c.target,c.order,c.channel="Thorne","Liora, Aldren","Hidden UCS"
+    assert(f.ui.act("save",c))
+    local id=f.ui.sync("view").id
+    for _,status in ipairs({"not joined","restricted"}) do
+        f.ucs=status
+        f.command("heal",f.ui.snapshot().token)
+        assert(not f.ui.sync("send","Hidden UCS",id) and #f.commands==0 and #f.frames==0)
+    end
+    f.ucs="ready"
+    f.start()
+    assert(f.selected=="OurTeam" and f.joinedOnly and f.listener)
+    for _,room in ipairs({"ourTEAM","ServerTeam"}) do
+        assert(not f.ui.sync("send","/2 "..room,id))
+        c.channel="@"..room
+        assert(f.ui.act("save",c))
+        f.ui.room(c.channel,2)
+        f.command("heal",f.ui.snapshot().token)
+    end
+    assert(#f.commands==0 and #f.frames==0)
+    f.addUcs("ready") -- downgrade to a single-room host
+    f.start()
+    assert(not f.listener and f.ui.snapshot().ucs=="update" and not f.ui.sync("ucs",true))
+    assert(f.ui.snapshot().ucsAudience=="OurTeam" and not f.ui.sync("send","Hidden UCS",f.ui.sync("view").id))
+end)
+
+test("old shared opt-ins stay on Default and malformed choices cannot subscribe",function()
+    local f=clientFixture()
+    f.addUcs("ready")
+    f.start()
+    assert(f.ui.sync("ucs",true))
+    f.data.mode,f.data.name,f.data.generation=nil,nil,nil
+    f.addCustom()
+    f.start()
+    assert(f.listener and f.selected=="" and f.ui.snapshot().ucsMode=="Default")
+    assert(chooseUcs(f,"Default",""))
+    f.ucsRoom="RoomTwo"
+    f.start()
+    assert(not f.listener and f.ui.snapshot().ucs=="changed" and not f.ui.sync("ucs",true))
+    assert(chooseUcs(f,"Named","OurRaid"))
+    f.data.name="Invalid:credentials"
+    f.start()
+    assert(not f.listener and f.ui.snapshot().ucs=="invalid" and not f.selected)
+    assert(not f.ui.snapshot().ucsAudience:find("credentials",1,true))
 end)
 
 test("hidden hotkeys, addressed replies, handoffs and skips require separate local presses",function()

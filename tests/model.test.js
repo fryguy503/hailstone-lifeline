@@ -556,9 +556,83 @@ test("personal libraries support edits, rename, copies and deletion without appl
   assert.equal(chain.cycle, 14.5);
 });
 
-test("mock UCS is opt-in and keeps readiness separate from ordinary call channels", () => {
+test("Auto raid follows the leader quietly and never falls back outside a raid", () => {
+  const {chain} = rehearsal();
+  assert.equal(chain.ucsMode, "Auto raid");
+  assert.equal(chain.ucsAudience, "LLRaid0fdcd19c");
+  assert.equal(Lifeline.raidRoom("LIORA"), chain.ucsAudience);
+  assert.ok(chain.ucsReady("Aldren"));
+  const count = chain.events.length;
+  assert.ok(chain.setRaidLeader(""));
+  assert.equal(chain.ucsAudience, "");
+  assert.equal(chain.ucsStatus, "no raid");
+  assert.equal(chain.distribute("Hidden UCS"), false);
+  assert.equal(chain.setRaidLeader("Unknown"), false);
+  assert.ok(chain.setRaidLeader("Aldren"));
+  assert.equal(chain.ucsAudience, Lifeline.raidRoom("Aldren"));
+  assert.equal(chain.events.length, count);
+  assert.equal(chain.plan.channel, "Raid");
+  assert.equal(chain.active, "Liora");
+});
+
+test("Named rooms, joined membership and the server default require an explicit choice", () => {
+  const {chain} = rehearsal();
+  const generated = chain.generateRoom();
+  assert.match(generated, /^LL[0-9a-f]{8}$/);
+  assert.notEqual(chain.generateRoom(), generated);
+  assert.equal(chain.ucsMode, "Auto raid");
+  assert.ok(chain.setUcsChannel("Named", generated, false));
+  assert.equal(chain.ucsStatus, "off");
+  assert.equal(chain.ucsAudience, generated);
+  for (const room of ["", "hsaddons", "1raid", "Team:secret", "a".repeat(25), "Raid 1"]) {
+    assert.equal(chain.setUcsChannel("Named", room), false);
+    assert.equal(chain.ucsAudience, generated);
+  }
+  assert.ok(chain.setUcsChannel("Joined only", "Team7"));
+  assert.equal(chain.ucsStatus, "not joined");
+  assert.equal(chain.distribute("Hidden UCS"), false);
+  chain.mockJoined.add("team7");
+  assert.ok(chain.ucsReady("Liora"));
+  assert.ok(chain.distribute("Hidden UCS"));
+  chain.setRaidLeader("");
+  assert.equal(chain.ucsAudience, "Team7");
+  assert.equal(chain.syncStatus("Aldren"), "Pending");
+  assert.ok(chain.setUcsChannel("Default"));
+  assert.equal(chain.ucsAudience, "HSAddons");
+  assert.ok(chain.mockJoined.has("team7"));
+  assert.ok(chain.ucsReady("Liora"));
+  assert.equal(chain.syncStatus("Aldren"), "Not sent");
+});
+
+test("leader changes invalidate hidden offers and buttons and stop only a hidden rotation", () => {
+  const {chain} = rehearsal();
+  const book = new Lifeline.PresetBook(chain);
+  const plan = {...chain.plan, channel: "Hidden UCS"};
+  assert.equal(book.save("Liora", "Round", {plan, order: chain.order, backup: "Brom"}), "");
+  assert.ok(book.send("Liora", "Round", "Hidden UCS").length);
+  const offer = book.inbox.get("Aldren");
+  chain.run();
+  chain.setRaidLeader("Mira");
+  assert.equal(chain.mode, "running");
+  assert.match(book.receive("Aldren", offer, "New round"), /changed/);
+  assert.ok(chain.configure(plan, chain.order));
+  assert.ok(chain.distribute("Hidden UCS"));
+  assert.ok(chain.respond("Aldren", chain.revision, "Accepted"));
+  assert.ok(chain.respond("Aldren", chain.revision, "Ready"));
+  const item = chain.draft("Liora", "heal");
+  chain.run();
+  chain.setRaidLeader("Brom");
+  assert.equal(chain.syncStatus("Aldren"), "Not sent");
+  assert.equal(chain.mode, "idle");
+  assert.match(chain.press(item), /Plan changed/);
+  chain.setRaidLeader("Mira");
+  assert.equal(chain.valid(item), false);
+});
+
+test("mock UCS listeners keep readiness separate from ordinary call channels", () => {
   const {chain} = rehearsal();
   const {revision} = chain;
+  chain.setMockUcs([]);
   assert.equal(chain.distribute("Hidden UCS"), false);
   assert.equal(chain.setMockUcs(["Unknown"]), false);
   assert.equal(chain.setMockUcs(["Liora", "Aldren", "Elowen", "Mira"]), true);
@@ -583,6 +657,7 @@ test("mock UCS is opt-in and keeps readiness separate from ordinary call channel
 
 test("mock hidden handoffs never export plain commands or advance for a disconnected healer", () => {
   const {chain} = rehearsal();
+  chain.setMockUcs([]);
   const plan = {...chain.plan, channel: "Hidden UCS"};
   assert.equal(chain.configure({...plan, style: "tank"}, chain.order), false);
   assert.ok(chain.configure(plan, chain.order));
@@ -606,6 +681,7 @@ test("mock hidden handoffs never export plain commands or advance for a disconne
 
 test("hidden preset rehearsal shares only with mock listeners and still requires review", () => {
   const {chain} = rehearsal();
+  chain.setMockUcs([]);
   const book = new Lifeline.PresetBook(chain);
   const draft = {plan: {...chain.plan, channel: "Hidden UCS"}, order: chain.order, backup: "Brom"};
   assert.equal(book.save("Liora", "Tank team", draft), "");

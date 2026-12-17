@@ -18,6 +18,20 @@ class Lifeline {
   };
   static channels = ["Raid", "Group", "Joined channel", "Silent"];
   static ucs = "Hidden UCS";
+  static ucsDefault = "HSAddons";
+  static ucsModes = ["Auto raid", "Named", "Default"];
+  static validRoom(name) {
+    return typeof name === "string" && /^[A-Za-z][A-Za-z0-9]{0,23}$/.test(name)
+      && name.toLowerCase() !== Lifeline.ucsDefault.toLowerCase();
+  }
+  static roomTag(text) {
+    let hash = 5381;
+    for (const letter of text) hash = (33 * hash + letter.charCodeAt(0)) >>> 0;
+    return hash.toString(16).padStart(8, "0");
+  }
+  static raidRoom(leader) {
+    return leader ? "LLRaid" + Lifeline.roomTag(leader.toLowerCase()) : "";
+  }
   static tanks = ["Thorne", "Kael", "Velora"];
   static validNumber(n) { return Number.isInteger(n) && n >= 1 && n <= 10; }
   static spells = ["Complete Heal", "Greater Healing", "Superior Healing", "Remedy"];
@@ -52,8 +66,15 @@ class Lifeline {
     this.order = this.people.filter(p => p.role === "Tank").map(p => p.name);
     this.plan = { style: "cch", spell: "Complete Heal", target: "Thorne", channel: "Raid", interval: 3 };
     this.revision = 1;
-    // One simulated raid, with a separate voluntary subscription for each player.
-    this.mockUcs = new Set();
+    // The offline raid starts on a server that permits custom UCS channels.
+    this.ucsMode = "Auto raid";
+    this.ucsEnabled = true;
+    this.raidLeader = "Liora";
+    this.ucsName = "";
+    this.generatedRooms = 0;
+    this.mockJoined = new Set();
+    this.mockUcs = new Set(this.people.map(p => p.name));
+    this.presetInbox = new Map();
     this.alerts = {
       enabled: false, service: "Available", style: "Banner", listener: "Liora",
       turn: true, due: true, cover: true, offer: true
@@ -358,8 +379,61 @@ class Lifeline {
     return offer.revision !== this.revision ? "Needs update" : offer.status;
   }
 
+  get ucsAudience() {
+    if (this.ucsMode === "Auto raid") return Lifeline.raidRoom(this.raidLeader);
+    return this.ucsMode === "Default" ? Lifeline.ucsDefault : this.ucsName;
+  }
+
+  get ucsStatus() {
+    if (!this.ucsEnabled) return "off";
+    if (!this.ucsAudience) return "no raid";
+    if (this.ucsMode === "Joined only" && !this.mockJoined.has(this.ucsName.toLowerCase())) return "not joined";
+    return "ready";
+  }
+
+  generateRoom() {
+    return "LL" + Lifeline.roomTag(["Liora", Math.floor(this.now()), Math.floor(Date.now() / 1000), ++this.generatedRooms].join("|"));
+  }
+
+  reservedRoom(name) {
+    return !!name && [this.ucsAudience, Lifeline.ucsDefault].some(room => room.toLowerCase() === name.toLowerCase());
+  }
+
+  setRaidLeader(leader) {
+    if (leader !== "" && !this.member(leader)) return false;
+    if (leader === this.raidLeader) return true;
+    if (this.ucsMode === "Auto raid") return this.setUcsChannel("Auto raid", "", this.ucsEnabled, leader);
+    this.raidLeader = leader;
+    return true;
+  }
+
+  setUcsChannel(mode, name, enabled = true, leader = this.raidLeader) {
+    const custom = mode === "Named" || mode === "Joined only";
+    if ((leader !== "" && !this.member(leader)) || typeof enabled !== "boolean" ||
+        (custom ? !Lifeline.validRoom(name) : !["Auto raid", "Default"].includes(mode)))
+      return false;
+    this.raidLeader = leader;
+    this.ucsMode = mode;
+    this.ucsName = custom ? name : "";
+    this.ucsEnabled = enabled;
+    this.resetUcs();
+    return true;
+  }
+
+  resetUcs() {
+    // Nothing reviewed for another audience may be sent or accepted in this one.
+    const hiddenPlan = this.plan.channel === Lifeline.ucs;
+    for (const p of this.people) if (hiddenPlan || p.offer?.route === Lifeline.ucs) delete p.offer;
+    for (const [who, item] of this.presetInbox)
+      if (item.via === Lifeline.ucs || item.plan.channel === Lifeline.ucs) this.presetInbox.delete(who);
+    if (hiddenPlan) {
+      this.revision++;
+      this.reset();
+    }
+  }
+
   ucsReady(name) {
-    return this.mockUcs.has(name) && this.member(name)?.status !== "Offline";
+    return this.ucsStatus === "ready" && this.mockUcs.has(name) && this.member(name)?.status !== "Offline";
   }
 
   setMockUcs(names) {
@@ -369,6 +443,8 @@ class Lifeline {
       if (!this.mockUcs.has(p.name) && p.offer?.route === Lifeline.ucs && p.offer.status === "Pending")
         delete p.offer;
     }
+    for (const [who, offer] of this.presetInbox)
+      if (offer.via === Lifeline.ucs && !this.mockUcs.has(who)) this.presetInbox.delete(who);
     return true;
   }
 
@@ -497,7 +573,7 @@ class Lifeline {
   // the memorized spell, chat membership, turn order or the result of /cast.
   plainSocial(owner, type, slot, { gem, number, target, next }) {
     const style = this.style;
-    if (this.plan.channel === Lifeline.ucs) return [];
+    if (this.plan.channel === Lifeline.ucs || (this.joined && this.reservedRoom(this.plan.channelName))) return [];
     if (!["heal", "skip", "emergency"].includes(type)) return [];
     if (style.direct && type === "skip") return [];
     if (!style.direct && (!this.order.includes(slot) || (owner !== slot && owner !== this.backup?.name))) return [];
@@ -539,6 +615,7 @@ class Lifeline {
   // Only called by a player action. A timer never plays a social or advances the turn.
   press(item) {
     if (!this.valid(item)) return "Plan changed. Review and save a new hotbutton.";
+    if (this.joined && this.reservedRoom(this.plan.channelName)) return "Reserved UCS channel. Choose another call channel.";
     if (this.plan.channel === Lifeline.ucs && !this.ucsReady(item.owner))
       return item.owner + " needs mock UCS. Open Sync and check Hidden UCS settings.";
     if (item.type === "emergency") {
@@ -589,7 +666,7 @@ Lifeline.PresetBook = class {
     this.sim = sim;
     this.storage = storage;
     this.books = new Map();
-    this.inbox = new Map();
+    this.inbox = sim.presetInbox;
   }
   key(who) { return "lifeline.rehearsal.presets.v1." + who; }
   list(who) {
