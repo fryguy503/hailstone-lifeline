@@ -1,7 +1,7 @@
 local social = dofile("lib/social.lua")
 local view = {}
-local page, edit, revision, kind, review, saved, feedback
-local requested,openSync
+local page, kind, review, saved, feedback
+local requested,openSync,presetName,setupStep
 local openAlerts,alertEdit
 local scale = 1
 local blue, pale, dim = {0.48,0.78,1}, {0.92,0.95,1}, {0.65,0.72,0.82}
@@ -51,12 +51,6 @@ local sharing=dofile("lib/sharing.lua")({
     button=button,text=text,at=at,combo=combo,social=social,
     blue=blue,pale=pale,dim=dim,green=green,gold=gold,violet=violet
 })
-local function field(label,key,width)
-    text(dim,label)
-    at(148)
-    ui.SetNextItemWidth(width*scale)
-    edit[key] = ui.InputText("##"..key,tostring(edit[key] or ""),241)
-end
 local function target(s)
     if s.aim == "tank" then return s.tank end
     if s.aim == "group" then return "Your group" end
@@ -70,7 +64,7 @@ local function status(p,s,who)
     if result ~= current then p.act("status",who,result) end
 end
 local function change(tab)
-    page,edit,feedback,review = tab,nil,nil,nil
+    page,feedback,review = tab,nil,nil
     alertEdit=nil
 end
 local function transport(p,s)
@@ -148,7 +142,8 @@ local function dial(s)
     ui.Dummy(w,176*scale)
 end
 local function compact(p,s)
-    if button(s.inbox and "Sync!" or "Full",55,"blue") then p.act(s.inbox and "sync" or "full") end
+    local pending=s.inbox or s.presetInbox
+    if button(pending and "Sync!" or "Full",55,"blue") then p.act(pending and "sync" or "full") end
     ui.SameLine()
     text(pale,s.relay and "Call relay" or s.config.spell)
     if s.chain then ui.SameLine() text(blue," / "..target(s)) end
@@ -249,100 +244,15 @@ local function joinedChannels(api)
     end
     return rooms
 end
-local function setup(p,s,api)
-    if not edit or revision ~= s.revision then
-        edit,revision = {},s.revision
-        for k,v in pairs(s.config) do edit[k]=v end
+local setup=dofile("lib/setup.lua")({
+    button=button,text=text,at=at,combo=combo,draw=draw,color=color,rooms=joinedChannels,
+    blue=blue,pale=pale,dim=dim,green=green,gold=gold,violet=violet,
+    activate=function() change("Chain") end,
+    share=function(name)
+        change("Sync")
+        requested,presetName="Presets",name
     end
-    text(blue,"Chain preset")
-    at(148)
-    local label=edit.preset~="" and edit.preset or "Choose a chain"
-    local selected=combo("preset",label,s.presets,214)
-    if selected~=label then edit=p.preset(edit,selected) feedback=nil end
-    ui.SameLine() text(dim,"Editable defaults. Save before sharing.")
-    text(dim,"Healing style")
-    at(148)
-    local style=combo("style",edit.style,s.styles,214)
-    if style~=edit.style then
-        edit.style=style
-        edit.preset=style=="Timed CCH" and "Even CCH" or
-            (style=="Staggered CCH" or style=="Call relay") and style or ""
-        if style=="Call relay" and edit.channel=="Silent" then edit.channel="Raid" end
-    end
-    local relay = edit.style == "Call relay"
-    local chain = relay or edit.style == "Timed CCH" or edit.style == "Staggered CCH"
-    ui.SameLine()
-    text(dim,"Calls")
-    ui.SameLine()
-    local choices={table.unpack(s.channels)}
-    for _,room in ipairs(joinedChannels(api)) do choices[#choices+1]=room.name end
-    edit.channel = combo("channel",edit.channel,choices,215)
-    if ui.IsItemHovered() then ui.SetTooltip("Join a channel with /join first. @ names follow your local /list order.") end
-    if not relay then
-        field("Spell","spell",295)
-        if #s.gems > 0 then
-            ui.SameLine()
-            local choice = combo("gem","Memorized spells",s.gems,249)
-            if choice ~= "Memorized spells" then edit.spell = choice end
-        end
-    end
-    if chain or edit.style == "Fast tank" then
-        field("Tank","target",210)
-        ui.SameLine()
-        if button("Use current PC",148,nil,s.current=="") then edit.target=s.current end
-    elseif edit.style == "Group heal" then text(dim,"Choose a group spell. Lifeline leaves your target alone.")
-    else text(dim,"Choose a single-target spell. Select a player before pressing the heal button.") end
-    if chain then
-        if edit.preset=="No downtime CCH" then
-            for i,entry in ipairs({{"Cast","cast"},{"Recovery","recovery"},{"Recast","recast"},{"Buffer","buffer"}}) do
-                if i>1 then ui.SameLine() end
-                text(dim,entry[1])
-                ui.SameLine()
-                ui.SetNextItemWidth(65*scale)
-                edit[entry[2]]=ui.InputText("##"..entry[2],tostring(edit[entry[2]]),8)
-            end
-            ui.SameLine()
-            if button("Read gem",113,"blue",s.preview) then
-                local timing=p.timing(edit.spell)
-                if timing then
-                    edit.cast,edit.recovery,edit.recast=timing.cast,timing.recovery,timing.recast
-                    feedback="Base spell times loaded. Check modifiers."
-                else feedback="Memorize the exact spell to read times." end
-            end
-            text(gold,feedback or "Seconds   /   Cast + longer of recovery and recast + buffer. Verify example times.")
-        elseif not relay then field("Interval (sec)","interval",85) end
-        if edit.preset=="Alternating tanks" then field("Second tank","second",210) end
-        if edit.preset=="Paired CCH" then
-            text(dim,"Backup lane")
-            at(148)
-            local lane=combo("lane",edit.lane==1 and "A" or "B",{"A","B"},76)
-            edit.lane=lane=="A" and 1 or 2
-            ui.SameLine() text(dim,"A takes odd slots. B takes even slots. Start each separately.")
-        end
-        if edit.style == "Staggered CCH" then
-            field("Gaps after turns","gaps",360)
-            ui.SameLine() text(dim,"e.g. 2, 3, 2, 3")
-        end
-        field("Healers in order","order",555)
-        local preview=p.schedule(edit)
-        if preview.error then text(gold,preview.error)
-        elseif relay then text(dim,"Separate names with commas. Calls are manual.")
-        else text(blue,("%d healers   /   %gs first gap   /   %gs cycle"):format(preview.count,preview.gap,preview.cycle)) end
-        field("Backup","backup",210)
-        ui.SameLine()
-        edit.follow = ui.Checkbox("Follow matching calls",edit.follow)
-    else
-        field("Share with","order",555)
-        text(dim,"Optional healer names for Sync. Direct heals have no turn order.")
-    end
-    field("Groups","groups",555)
-    field("Other duties","other",555)
-    edit.compact = ui.Checkbox("Open compact after saving",edit.compact)
-    ui.Separator()
-    if button("Save plan",124,"main") and p.act("save",edit) then change("Chain") end
-    ui.SameLine()
-    if button("Discard",98) then edit=nil end
-end
+})
 local function assignments(p,s)
     local c = s.config
     text(blue,"TANK TEAM")
@@ -353,7 +263,7 @@ local function assignments(p,s)
     ui.TextWrapped(c.groups ~= "" and c.groups or "No groups assigned")
     text(blue,"OTHER DUTIES")
     ui.TextWrapped(c.other ~= "" and c.other or "No other duties assigned")
-    if button("Edit assignments",164) then change("Setup") end
+    if button("Edit assignments",164) then change("Setup") setupStep=2 end
     ui.Separator()
     text(blue,"RECENT ACTIVITY")
     for i=1,math.min(5,#s.events) do text(dim,s.events[i]) end
@@ -470,8 +380,9 @@ local function full(p,s,api)
     local message
     for i,label in ipairs({"Chain","Setup","Assignments","Hotbuttons","Sync","Alerts"}) do
         if i>1 then ui.SameLine() end
-        local pending=label=="Sync" and s.inbox
-        if button(pending and "Sync   (1)" or label,98,(page==label or pending) and "blue" or nil,
+        local pending=label=="Sync" and (s.inbox or s.presetInbox)
+        local badge=s.inbox and s.presetInbox and "Sync   (2)" or "Sync   (1)"
+        if button(pending and badge or label,98,(page==label or pending) and "blue" or nil,
             not s.configured and label~="Setup" and label~="Sync" and label~="Alerts") then
             change(label)
             if pending then requested="Inbox" end
@@ -482,17 +393,20 @@ local function full(p,s,api)
     ui.Separator()
     if ui.BeginChild("content",0,-47*scale,false) then
         if page=="Chain" then overview(p,s)
-        elseif page=="Setup" then setup(p,s,api)
+        elseif page=="Setup" then
+            message=setup(p,s,api,scale,setupStep)
+            setupStep=nil
         elseif page=="Assignments" then assignments(p,s)
         elseif page=="Alerts" then message=alerts(p,s)
         elseif page=="Sync" then
-            message=sharing(p,s,api,scale,requested)
-            requested=nil
+            message=sharing(p,s,api,scale,requested,presetName)
+            requested,presetName=nil,nil
         else hotbuttons(p,s,api) end
     end
     ui.EndChild()
     ui.Separator()
-    text(s.mode=="Missed" and gold or blue,message or (s.inbox and ("Hotkeys from "..s.inbox.."   /   Review in Sync")) or s.message)
+    local offer=s.presetInbox and ("Preset from "..s.presetInbox) or s.inbox and ("Hotkeys from "..s.inbox)
+    text(s.mode=="Missed" and gold or blue,message or (offer and (offer.."   /   Review in Sync")) or s.message)
 end
 
 function view.draw(p,api)
@@ -511,7 +425,7 @@ function view.draw(p,api)
     if s.openSync~=openSync then
         openSync=s.openSync
         change("Sync")
-        if s.inbox then requested="Inbox" end
+        if s.inbox or s.presetInbox then requested="Inbox" end
     end
     if s.openAlerts~=openAlerts then openAlerts=s.openAlerts change("Alerts") end
     local io = ui.GetIO()

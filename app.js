@@ -25,7 +25,10 @@ let owner = sim.active;
 let type = "heal";
 let backupSlot = sim.scheduled;
 let picked = null;
-let pendingOrder;
+let presetOwner = "Liora";
+let browserStorage;
+try { browserStorage = localStorage; } catch { /* Session-only rehearsal in restricted browsers. */ }
+const library = new Lifeline.PresetBook(sim, browserStorage);
 
 function statusControl(p) {
   const color = p.status === "Ready" ? "good" : p.status === "Offline" ? "dim" : "warn";
@@ -178,13 +181,13 @@ const roleIcons = { Tank: "shield", Group: "users", Backup: "backup", Other: "ot
 function assignments() {
   return `<section class="assignments">
     <div class="section-head"><h2>Healing assignments <span class="count">${sim.people.length}</span></h2>
-      <span>${icon("shield")} Tank team heals ${sim.plan.target}</span></div>
+      <span>${icon("shield")} ${sim.style.direct ? "On demand · " + sim.target : "Tank team heals " + sim.plan.target}</span></div>
     <div class="assignment labels"><span>Healer</span><span>Class</span><span>Role</span><span>Assignment</span><span>Status</span></div>
     ${sim.people.map(p => `<div class="assignment">
       ${who(p)}<span class="job">${p.job}</span>
       <strong class="role ${p.role}">${icon(roleIcons[p.role])}${p.role}</strong>
-      <span class="duty">${p.role === "Tank" ? sim.targetFor(p.name) + (sim.style.direct ? "" : " · " + position(p.name))
-        : p.role === "Backup" ? "Cover " + sim.plan.target : escapeText(p.note)}</span>
+      <span class="duty">${p.role === "Tank" ? (sim.style.direct ? sim.target : sim.targetFor(p.name) + " · " + position(p.name))
+        : p.role === "Backup" ? (sim.style.direct ? "On standby" : "Cover " + sim.plan.target) : escapeText(p.note)}</span>
       ${statusControl(p)}${tool("assign-" + p.name, "pencil", "Edit " + p.name + " assignment")}
     </div>`).join("")}
   </section>`;
@@ -486,6 +489,7 @@ function render() {
     </div>`;
   $("nav").innerHTML = Object.entries(tabs).map(([key, [symbol, label]]) =>
     `<button data-act="${key}" ${tab === key ? 'aria-current="page"' : ""}>${icon(symbol, 17)}${label}</button>`).join("") +
+    `<button data-act="settings" ${!sim.idle ? 'disabled title="Stop the chain to change the plan"' : ""}>${icon("edit", 17)}Setup</button>` +
     (plain && tab === "hotbuttons" ? "<kbd>Commands</kbd>" : "<kbd>/lifeline</kbd>");
   $("#page").innerHTML = compact ? compactPanel() : { chain, assignments, hotbuttons, sync }[tab]();
   if ($("#plain-text")) refreshPlain();
@@ -562,120 +566,451 @@ function alertSettings() {
   update();
 }
 
-function settings() {
-  const { style, spell, target, channel, interval } = sim.plan;
-  const styles = [false, true].map(direct => `<optgroup label="${direct ? "Personal heals" : "Chain presets"}">${
-    Object.entries(Lifeline.styles).filter(([, entry]) => !!entry.direct === direct).map(([id, entry]) =>
-      `<option value="${id}" ${id === style ? "selected" : ""}>${entry.name}</option>`).join("")}</optgroup>`).join("");
-  const tanks = ["Thorne", "Kael", "Velora"];
-  const timing = {cast: 10, recovery: 2.5, recast: 0, buffer: 0};
-  const gaps = sim.plan.style === "stagger" && sim.plan.gaps || sim.order.map((_,i) =>
-    i%2 ? 3.5 : i === sim.order.length - 1 ? 3 : 2.5);
-  pendingOrder = [...sim.order];
-  show("Healing plan", `<section class="plan-fields"><label>Healing style<select name="style">${styles}</select></label>
-  <div class="fields">
-    <label>Spell<select name="spell"></select></label>
-    <label>Tank target<select name="target">${options(tanks, target)}</select></label>
-    <label>Second tank<select name="second">${options(tanks, sim.plan.second || tanks.find(t => t !== target))}</select></label>
-    <label>Interval (seconds)<input name="interval" type="number" required min="0.5" max="60" step="0.1" value="${interval}"></label>
-    <label>Channel<select name="channel">${options([...Lifeline.channels, "Tell next"], channel)}</select></label>
-  </div>
-  <fieldset class="fields channel-mapping">
-    <label>Joined channel name<input name="channelName" required pattern="[A-Za-z0-9_\\-]{1,64}" maxlength="64" value="${sim.plan.channelName || "Heals"}"></label>
-    <label>Local channel number<select name="channelNumber">${numberOptions(10, sim.plan.channelNumber || 1, "/")}</select></label>
-    <p>Check <b>/list</b> on each character. Enter a channel name only. Distribution uses its own route.</p>
-  </fieldset>
-  <label>Gaps after each healer (seconds)<input name="gaps" required value="${gaps.join(", ")}"></label>
-  <fieldset class="fields timing">${Object.entries(timing).map(([name, value]) => `
-    <label>${name[0].toUpperCase() + name.slice(1)} (s)<input name="${name}" type="number" min="${name === "cast" ? .001 : 0}" max="60" step=".001" required value="${sim.plan[name] ?? value}"></label>`).join("")}
-    <output></output></fieldset>
-  <p id="plan-hint"></p></section>
-  <section class="plan-order">
-  <h3 id="order-title">Rotation order</h3><div id="order"></div>
-  <label class="check" id="even-count"><input type="checkbox" required><span></span></label>
-  </section>
-  <div class="warn" role="alert"></div>`, "Apply changes");
-  const fields = $("form").elements;
-  const values = () => Object.fromEntries(Object.keys(timing).map(name => [name, fields[name].valueAsNumber]));
-  function cycle() {
-    const sample = Lifeline.spacing(values(), pendingOrder.length);
-    const duration = sample.reduce((sum, gap) => sum + gap, 0);
-    $(".timing output").textContent = Number.isFinite(duration)
-      ? fmt(duration) + " cycle · " + pendingOrder.length + " healers · " + fmt(sample[0]) + " first gap" : "Enter all timings.";
-  }
-  $(".timing").oninput = cycle;
-  function updateChannel() {
-    $(".channel-mapping").hidden = $(".channel-mapping").disabled = fields.channel.value !== "Joined channel";
-  }
-  fields.channel.onchange = updateChannel;
-  function updateStyle(reset) {
-    const id = fields.namedItem("style").value;
-    const entry = Lifeline.styles[id];
-    const channels = entry.direct ? Lifeline.channels : [...Lifeline.channels.filter(c => !(entry.callsOnly && c === "Silent")), "Tell next"];
-    const current = reset && entry.ownGroup ? "Group" : fields.channel.value;
-    fields.channel.innerHTML = options(channels, current);
-    updateChannel();
-    const choices = Lifeline.spellsFor(id);
-    fields.spell.innerHTML = options(choices, reset ? entry.spell : spell);
-    if (reset && entry.interval) fields.interval.value = entry.interval;
-    fields.spell.parentNode.hidden = !!entry.callsOnly;
-    fields.target.parentNode.hidden = !!entry.current || !!entry.ownGroup;
-    fields.interval.parentNode.hidden = fields.interval.disabled = !entry.timed || id === "continuous";
-    fields.gaps.parentNode.hidden = fields.gaps.disabled = id !== "stagger";
-    fields.second.parentNode.hidden = fields.second.disabled = id !== "alternate";
-    $(".timing").hidden = $(".timing").disabled = id !== "continuous";
-    $("#even-count").hidden = $("#even-count input").disabled = id !== "alternate" || pendingOrder.length % 2 === 0;
-    cycle();
-    orderList();
-    $("[role=alert]").textContent = "";
-    $(".plan-order").hidden = !!entry.direct;
-    $("#plan-hint").textContent = entry.direct ? (entry.ownGroup ? "Heal your group without changing targets."
-      : entry.current ? "Keep your selected friendly target." : "Target the assigned tank.") + " Each press requests one cast. Only emergency calls use chat."
-      : entry.callsOnly ? "Pass the turn by chat. No targeting, casting or countdown."
-      : id === "continuous" ? "Example timing only. Cast time plus the longer of recovery or recast, plus buffer. All assigned slots count. Verify actual spell readiness before pressing."
-      : id === "paired" ? "Odd slots use lane A, even slots use B. Start each lane separately. Each lane needs at least two healers."
-      : id === "alternate" ? "Odd slots heal the first tank. Even slots heal the second. An even count keeps the pattern on wraparound."
-      : id === "stagger" ? "Interval sets the opening countdown. Each comma-separated gap sets the delay after that slot, including wraparound."
-      : "Choose the time between calls. Edit tank membership in Assignments. Outdated buttons will be disabled.";
-  }
-  fields.namedItem("style").onchange = () => updateStyle(true);
-  updateStyle(false);
-  $("form").onsubmit = event => {
-    event.preventDefault();
-    const data = Object.fromEntries(new FormData(event.target));
-    const error = message => { $("[role=alert]").textContent = message; };
-    data.interval = Number(data.interval || interval);
-    if (data.channel === "Joined channel") data.channelNumber = Number(data.channelNumber);
-    if (data.style === "stagger") {
-      data.gaps = data.gaps.split(",").map(Number);
-      if (data.gaps.length !== pendingOrder.length || !Lifeline.validGaps(data.gaps) ||
-          data.gaps.some(n => Math.round(n * 1000) / 1000 !== n))
-        return error("Enter one gap per slot, from 0.5 to 60 seconds with up to three decimal places.");
-    }
-    if (data.style === "continuous") Object.assign(data, values());
-    if (data.style === "alternate" && data.target === data.second) return error("Choose two different tanks.");
-    const order = [...pendingOrder];
-    const release = !$("#even-count").hidden ? order.pop() : null;
-    if (!sim.configure(data, order, release)) return error(data.style === "continuous" ?
-      "Adjust timing to allow 0.5 to 60 seconds per slot." : "Paired CCH requires at least four assigned healers.");
-    finishEdit();
+const styles = {
+  cch: ["clock", "Keep the same gap between healers."],
+  continuous: ["loop", "Fit one round into a spell’s reuse time."],
+  stagger: ["log", "Set a different gap after each turn."],
+  paired: ["users", "Run two rotations on one tank."],
+  alternate: ["shield", "Switch tanks on every turn."],
+  relay: ["chat", "Call the next healer without casting."],
+  tank: ["shield", "Target one tank and request a quick heal."],
+  group: ["users", "Heal your group and keep your target."],
+  spot: ["heal", "Heal the player you have targeted."],
+  hot: ["heart", "Start a heal that ticks over time."],
+  cure: ["other", "Remove an effect from your target."]
+};
+const defaultGaps = size => Array.from({length: size}, (_, i) => i % 2 ? 3.5 : i === size-1 ? 3 : 2.5);
+const setupButton = (id, label, glyph = "", theme = "", disabled = false) =>
+  `<button type="button" data-setup="${id}" class="${theme}" ${disabled ? "disabled" : ""}>${glyph ? icon(glyph) : ""}${label}</button>`;
+const nextStep = label => `<button type="button" class="primary" data-setup="next" aria-label="Next · ${label}">
+  ${icon("arrow")}<span>Next<span class="step-name"> · ${label}</span></span></button>`;
+const choice = (key, label, list, current) =>
+  `<label>${label}<select name="${key}">${options(list, current)}</select></label>`;
+const localNumber = (number = 1) =>
+  `<label>Local channel number<select name="channelNumber">${numberOptions(10, number, "/")}</select></label>`;
+const timingValues = {cast: 10, recovery: 2.5, recast: 0, buffer: 0};
+const heading = (title, message) => `<div><h2>${title}</h2><p>${message}</p></div>`;
+
+function styleChoices({plan}) {
+  const direct = !!Lifeline.styles[plan.style].direct;
+  const entries = Object.entries(Lifeline.styles).filter(([, item]) => !!item.direct === direct);
+  return `${heading("How will you heal?", direct
+    ? "Heal when needed. Every press requests one cast with no rotation or timer."
+    : "CCH means Complete Heal chain. Healers take turns to keep heals landing regularly. Each player still presses to cast.")}
+    <div class="method" role="group" aria-label="Healing method">
+    ${["Chain", "On demand"].map((name, i) => `<button type="button" aria-pressed="${direct === !!i}" data-setup="method:${i}">${icon(i ? "heal" : "link", 15)}${name}</button>`).join("")}</div>
+    <div class="style-options" role="group" aria-label="Healing style">${entries.map(([id, item]) =>
+      `<button type="button" data-setup="style:${id}" aria-label="${item.name}" aria-pressed="${id === plan.style}">
+        <strong>${icon(styles[id][0], 17)}${item.name}${id === plan.style ? icon("check", 16) : ""}</strong>
+        <span>${styles[id][1]}</span></button>`).join("")}</div>`;
+}
+
+function teamChoices({plan, order, backup}) {
+  const style = Lifeline.styles[plan.style];
+  const direct = !!style.direct;
+  const reserve = sim.people.filter(p => p.job === "Cleric" && !order.includes(p.name)).map(p => p.name);
+  const alternate = plan.style === "alternate";
+  const paired = plan.style === "paired";
+  const instruction = direct ? (style.current ? "Select a friendly player before casting." : style.ownGroup
+    ? "Choose a group spell. Your current target stays selected." : "Your button will select this tank before casting.")
+    : alternate ? "Odd slots heal the first tank. Even slots heal the second. Use an even number of healers."
+    : paired ? "Odd slots form lane A and even slots form lane B. Start each lane separately."
+    : "The top healer goes first. Use the arrows to change who follows each call.";
+  return `${heading(direct ? "Who will you heal?" : "Set the healing order", instruction)}
+    <div class="setup-pair">
+    ${style.callsOnly ? "" : choice("spell", "Spell", Lifeline.spellsFor(plan.style), plan.spell)}
+    ${style.current || style.ownGroup ? "" : choice("target", "Tank target", Lifeline.tanks, plan.target)}
+    ${alternate ? choice("second", "Second tank", Lifeline.tanks, plan.second) : ""}
+    ${direct ? "" : choice("backup", "Backup healer", ["None", ...reserve], backup || "None")}</div>
+    ${direct ? `<p>These healers can receive hotkeys in Sync. They can press whenever needed.</p>
+        <div class="direct-team">${order.map(name => who(sim.member(name))).join("")}</div>`
+    : `<div id="order">${order.map((name, i) => `<div><span class="number">${i+1}</span>${who(sim.member(name))}
+        <small>${paired ? "Lane " + "AB"[i%2] : alternate ? (i % 2 ? plan.second : plan.target) : ""}</small>
+        ${[["up", !i], ["down", i === order.length-1], ["x", order.length <= (paired ? 4 : 2)]].map(([symbol, blocked]) =>
+          `<button type="button" class="tool" data-setup="${symbol}:${i}" aria-label="${symbol === "x" ? "Remove " + name : "Move " + name + " " + symbol}" ${blocked ? "disabled" : ""}>${icon(symbol, 15)}</button>`).join("")}
+      </div>`).join("")}</div>
+      <div class="add-healer">${reserve.filter(name => name !== backup).map(name => setupButton("add:" + name, "Add " + name, "heal")).join("")}</div>
+      <p>A backup can cover one missed turn. Choose None to add the backup to the rotation. Removed healers move to Group 1 when you apply.</p>`}`;
+}
+
+function callsChoices({plan, order}) {
+  const style = Lifeline.styles[plan.style];
+  const channels = style.direct ? Lifeline.channels : [...Lifeline.channels.filter(c => !style.callsOnly || c !== "Silent"), "Tell next"];
+  const summaries = {
+    Raid: "Everyone in your raid can see these messages.",
+    Group: "Only your group sees these messages.",
+    "Joined channel": "Join on each character with /join. Check your local channel number with /list.",
+    "Tell next": "Only the next healer receives the call.",
+    Silent: "Keep the display local. No chat, including emergency calls."
   };
+  const numeric = (key, label, min = .5) => `<label>${label}<input name="${key}" type="number" min="${min}" max="60" step=".001" required value="${plan[key]}"></label>`;
+  let timing = "";
+  if (plan.style === "continuous") {
+    timing = `<div class="timing">
+      ${numeric("cast", "Cast (s)", .001)}${numeric("recovery", "Recovery (s)", 0)}${numeric("recast", "Recast (s)", 0)}${numeric("buffer", "Buffer (s)", 0)}
+      <output></output></div>
+      <p>Cast is how long the spell takes. Recovery delays your next spell. Recast delays this spell. The longer delay sets the wait. Buffer adds extra time for lag.</p>`;
+  } else if (style.timed) {
+    timing = `<div class="setup-pair">${numeric("interval", plan.style === "stagger" ? "Opening delay (seconds)" : "Interval (seconds)")}
+      <p>${plan.style === "stagger" ? "Time to prepare before the lead healer’s first turn." : "Time from one press to the next healer’s cue."}</p></div>`;
+    if (plan.style === "stagger") timing += `<label>Gaps after each healer (seconds)<input name="gaps" maxlength="100" value="${escapeText(plan.gaps)}"></label>
+      <p>Enter ${order.length} gaps in order, separated by commas. The last gap leads back to ${order[0]}.</p>`;
+  }
+  return `${heading(style.timed ? "How far apart are the calls?" : style.direct ? "Where should SOS go?" : "How will you call the next healer?",
+    style.direct ? "Your heal stays quiet. Only the emergency button uses this channel." : style.callsOnly ? "Each press hands off by chat. You cast separately." :
+    plan.style === "continuous" ? "Split one spell cycle evenly across all healers. Check these example times against your spell." : "The timer shows when to press. It holds at zero until someone acts.")}
+    ${timing}
+    <div class="setup-pair">${choice("channel", "Channel", channels, plan.channel)}<p>${summaries[plan.channel]}</p></div>
+    ${plan.channel === "Joined channel" ? `<div class="setup-pair"><label>Joined channel name<input name="channelName" required maxlength="64" value="${escapeText(plan.channelName)}"></label>${localNumber(plan.channelNumber)}</div>` : ""}
+    <p>Use Sync to send hotkeys separately. You can share a preset through a different channel.</p>`;
+}
+
+function draftSummary({plan, order, backup}, title = "Draft preview") {
+  const style = Lifeline.styles[plan.style];
+  const target = style.current ? "Selected player" : style.ownGroup ? "Your group" : plan.second && plan.style === "alternate" ? plan.target + " / " + plan.second : plan.target;
+  const valid = sim.preset({plan, order, backup}, true);
+  const timing = valid?.plan;
+  const channel = plan.channel === "Joined channel" ? escapeText(plan.channelName) : plan.channel;
+  const total = [0, 0];
+  const rows = order.map((name, i) => {
+    const paired = plan.style === "paired";
+    const lane = paired ? i % 2 : 0;
+    const start = total[lane];
+    if (timing) total[lane] += timing.gaps?.[i] ?? timing.interval;
+    return `<div>${portrait(sim.member(name).index, 22)}${name}<span>${paired ? "AB"[lane] + " · " : ""}
+      ${style.callsOnly ? "Call " + (i+1) : !timing ? "—" : "+" + fmt(start)}</span></div>`;
+  }).join("");
+  return `<div class="preview-head"><span>${title}</span><strong>${style.name}</strong></div>
+    <div class="plan-facts">
+      ${style.callsOnly ? "" : `<div>${icon("heal", 15)}${plan.spell}</div>`}
+      <div>${icon("shield", 15)}${target}</div><div>${icon("chat", 15)}${channel || "Choose channel"}</div>
+    </div>
+    ${style.direct ? `<p>On demand · No timer</p><p>Hotkey recipients</p><p>${order.join(", ")}</p>` :
+      `<div class="cue-order"><p>${style.callsOnly ? "Call order" : "Time from first healer"}</p>${rows}</div>
+      ${backup ? `<div class="reserve-note">${icon("backup")}${backup} on backup</div>` : ""}
+      ${style.timed && timing ? `<b class="accent">${total[1] ? "A " + fmt(total[0]) + " · B " + fmt(total[1]) : fmt(total[0])} per round</b>` : ""}`}`;
+}
+
+function reviewChoices({plan, order, backup}) {
+  const style = Lifeline.styles[plan.style];
+  const opening = plan.style === "continuous" ? Lifeline.spacing(plan, order.length).at(-1) : plan.interval;
+  const first = order[0];
+  const next = order[plan.style === "paired" ? 2 : 1];
+  const target = style.ownGroup ? "your group" : style.current ? "the currently selected player" : plan.target;
+  const points = [
+    style.direct ? "Choose when to heal. You can use the display or a reviewed hotbutton."
+      : (style.callsOnly ? "The first call belongs to " + first + "." : "Start gives the lead healer " + fmt(opening) + " to prepare. " + first + " leads" + (plan.style === "paired" ? " lane A and " + order[1] + " leads lane B." : " the round.")),
+    style.callsOnly ? "Call next passes the turn to " + next + ". Use your own spell button to heal."
+      : "Press Cast heal to request " + plan.spell + " on " + target + "." + (style.direct ? "" : " The turn passes to " + next + "."),
+    style.direct ? (plan.channel === "Silent" ? "Emergency calls are off." : "Press Emergency call to ask for help.") :
+      (backup ? "If a healer misses a turn, " + backup + " can cover it. " : "") + "Skip passes the turn without a cast."
+  ];
+  return `${heading("Ready to rehearse?", "Check your settings and see how a turn works.")}
+    <ol class="review-steps">${points.map(point => `<li>${point}</li>`).join("")}</ol>
+    <p>Applying this setup resets the rotation. Review outdated hotbuttons before use. No casts happen automatically.</p>
+    <p>Save a preset to reuse or share this setup without changing the active plan.</p>`;
+}
+
+function timingReview(plan) {
+  if (!Lifeline.styles[plan.style].timed) return "";
+  const details = plan.style === "continuous"
+    ? `Cast ${fmt(plan.cast)} · Recovery ${fmt(plan.recovery)} · Recast ${fmt(plan.recast)} · Buffer ${fmt(plan.buffer)}`
+    : plan.style === "stagger" ? `Opening delay ${fmt(plan.interval)} · Gaps ${plan.gaps.map(fmt).join(", ")}`
+    : `Interval ${fmt(plan.interval)}${plan.style === "paired" ? " in each lane" : ""}`;
+  return `<div class="timing-review"><h3>${icon("clock")}Timing</h3><p>${details}</p></div>`;
+}
+
+function settings(openLibrary = false) {
+  let draft, step = 0, source = "", selected = "", action = "", notice = "";
+  let offer, delivery = "Tells", recipient;
+  let scope;
+  function load({plan, order, backup, name}) {
+    const target = plan.target || Lifeline.tanks[0];
+    const gaps = plan.style === "stagger" && plan.gaps || defaultGaps(order.length);
+    draft = {plan: {...timingValues, target, second: Lifeline.tanks.find(t => t !== target),
+      channelName: "Heals", channelNumber: 1, ...plan, gaps: gaps.join(", ")}, order: [...order], backup};
+    source = name || "";
+    step = 0;
+  }
+  load({plan: sim.plan, order: sim.order, backup: sim.backup?.name || ""});
+
+  function edited() {
+    const plan = {...draft.plan};
+    if (plan.style === "stagger") plan.gaps = plan.gaps.split(",").map(Number);
+    return {...draft, plan};
+  }
+  function validate() {
+    const {plan, order} = edited();
+    if (plan.style === "alternate") {
+      if (plan.target === plan.second) return [1, "Choose two different tanks."];
+      if (order.length % 2) return [1, "Use an even number of healers. Remove a slot or add another healer."];
+    }
+    if (plan.style === "paired" && order.length < 4) return [1, "Add at least four healers for two rotations."];
+    if (plan.channel === "Joined channel" && !/^[A-Za-z0-9_-]{1,64}$/.test(plan.channelName))
+      return [2, "Use only letters, numbers, underscores and hyphens in a channel name."];
+    if (sim.preset(edited())) return;
+    if (plan.style === "stagger") return [2, "Enter one gap per slot and an opening delay, each from 0.5 to 60 seconds."];
+    if (plan.style === "continuous") return [2, "Use 0 to 60 seconds for each time, a positive cast and at least 0.5 seconds between turns."];
+    return [2, "Enter 0.5 to 60 seconds with up to three decimal places."];
+  }
+  function error(message) {
+    const box = scope.querySelector("[role=alert]");
+    box.textContent = message;
+    box.scrollIntoView({block: "nearest"});
+  }
+  function check() {
+    const issue = validate();
+    if (!issue) return true;
+    step = issue[0];
+    draw();
+    error(issue[1]);
+    return false;
+  }
+  function chooseStyle(id) {
+    const {plan} = draft;
+    if (plan.style === id) return;
+    const style = Lifeline.styles[id];
+    Object.assign(plan, {style: id, spell: style.spell, interval: style.interval || 3});
+    if (style.ownGroup) plan.channel = "Group";
+    if (style.direct && plan.channel === "Tell next" || style.callsOnly && plan.channel === "Silent") plan.channel = "Raid";
+    if (id === "stagger") plan.gaps = defaultGaps(draft.order.length).join(", ");
+  }
+
+  function updatePreview() {
+    const draftPlan = edited();
+    $("#setup-preview").innerHTML = draftSummary(draftPlan, source ? "Editing · " + escapeText(source) : "Draft preview");
+    if ($(".timing output")) {
+      const preview = sim.preset(draftPlan);
+      $(".timing output").textContent = preview
+        ? fmt(preview.plan.gaps.reduce((sum, n) => sum + n, 0)) + " cycle · " + draft.order.length + " healers · " + fmt(preview.plan.interval) + " first gap"
+        : "Check the times and channel before continuing.";
+    }
+  }
+  function frame(title, body, preview, actions, extra = "", info = "") {
+    modal.innerHTML = `<form class="setup-form" novalidate>
+      <header>${icon("heart", 19)}<h2 id="modalTitle">${title}</h2>${extra}${tool("cancel", "x", "Close dialog")}</header>
+      <div class="setup-scroll">
+        ${notice ? `<p class="setup-success" role="status">${icon("check", 15)}${escapeText(notice)}</p>` : ""}
+        <div class="setup-layout"><div class="setup-card">${body}</div>
+          <aside id="setup-preview" aria-label="Plan summary">${preview}</aside>
+        </div>
+        <div class="warn" role="alert"></div>
+      </div>
+      <div class="actions">${info}${actions}</div>
+    </form>`;
+    notice = "";
+    scope = modal.querySelector("form");
+    scope.onsubmit = event => event.preventDefault();
+    scope.onclick = event => {
+      const button = event.target.closest("[data-setup]");
+      if (button) handle(...button.dataset.setup.split(":"));
+    };
+    if (!modal.open) modal.showModal();
+    modal.scrollTop = 0;
+    $("#modalTitle").tabIndex = -1;
+    $("#modalTitle").focus({preventScroll: true});
+  }
+  function draw() {
+    const style = Lifeline.styles[draft.plan.style];
+    const labels = ["Style", style.direct ? "Spell & target" : "Team", style.timed ? "Timing & calls" : "Calls", "Review"];
+    const steps = `<div class="setup-steps" role="group" aria-label="Setup steps">${labels.map((name, i) =>
+      `<button type="button" data-setup="step:${i}" ${i === step ? 'aria-current="step"' : ""} aria-label="${name}">
+       <span>${i + 1}</span>${name}</button>`).join("")}</div>`;
+    const body = [styleChoices, teamChoices, callsChoices, reviewChoices][step](draft);
+    const save = setupButton("save", source ? "Save as copy" : "Save preset", "save");
+    const actions = (source ? setupButton("update", "Update preset", "save") : "") + save +
+      `<span class="push"></span>` + (step ? setupButton("back", "Back") : setupButton("cancel", "Cancel"))
+      + (step === 3 ? setupButton("apply", "Apply changes", "check", "primary") :
+        nextStep(labels[step+1]));
+    frame("Healing setup", steps + body, "", actions,
+      setupButton("library", "Saved presets", "grid", "open-library"));
+    updatePreview();
+    scope.oninput = ({target: field}) => {
+      if (field.name === "backup") draft.backup = field.value === "None" ? "" : field.value;
+      else draft.plan[field.name] = field.type === "number" || field.name === "channelNumber" ? Number(field.value || NaN) : field.value;
+      scope.querySelector("[role=alert]").textContent = "";
+      updatePreview();
+    };
+    scope.onchange = ({target: field}) => {
+      if (["channel", "backup", "second", "target"].includes(field.name)) {
+        draw();
+        scope.elements[field.name].focus({preventScroll: true});
+      }
+    };
+  }
+  const list = () => library.list(presetOwner);
+  const entry = () => list().find(item => item.name === selected);
+  const otherPlayers = () => sim.people.filter(p => p.name !== presetOwner && p.status !== "Offline").map(p => p.name);
+  function saved() {
+    const all = list();
+    const item = entry() || all[0];
+    selected = item?.name || "";
+    const incoming = library.inbox.get(presetOwner);
+    const body = `<div class="setup-pair">
+        ${choice("owner", "Preview as", sim.people.map(p => p.name), presetOwner)}
+        <p>${all.length} / 24 saved · ${library.storage ? "This browser" : "This session"}<br>Each healer has a private library.</p></div>
+      ${incoming ? setupButton("receive", "Review preset from " + incoming.sender, "send", "cast") : ""}
+      ${all.length ? `<div class="preset-list" role="group" aria-label="Saved presets">${all.map((row, i) =>
+        `<button type="button" data-setup="select:${i}" aria-pressed="${row.name === selected}">
+          ${icon(styles[row.plan.style][0])}<span><b>${escapeText(row.name)}</b><small>${Lifeline.styles[row.plan.style].name} · ${row.order.length} healers</small></span>${icon("right", 15)}</button>`).join("")}</div>
+      <div class="library-tools">${setupButton("rename", "Rename", "pencil")}${setupButton("delete", "Delete", "x")}
+        ${setupButton("share", "Share preset", "share", "cast")}</div>
+      <p>Load a preset into Setup to edit it. This replaces the draft only. Your active plan stays unchanged.</p>`
+        : heading("Keep a setup for later", "Save the current draft here, then load, change or share it whenever you need it.")}`;
+    frame("Saved presets", body, draftSummary(item || edited(), item ? "Saved preview" : "Current draft"),
+      setupButton("resume", "Back to setup") + (item ? setupButton("load", "Load into setup", "edit", "primary")
+        : setupButton("save", "Save preset", "save", "primary")));
+    scope.elements.owner.onchange = event => {
+      if (presetOwner !== event.target.value) source = "";
+      presetOwner = event.target.value;
+      selected = "";
+      saved();
+    };
+    scope.querySelector(".preset-list [aria-pressed=true]")?.scrollIntoView({block: "nearest"});
+  }
+  function manage(mode) {
+    action = mode;
+    const create = mode === "save";
+    const update = mode === "update";
+    const item = create || update ? edited() : entry();
+    const name = create ? "" : update ? source : item.name;
+    const [title, prompt, submit] = {
+      save: ["Save a preset", "Give this draft a name you’ll remember. Saving leaves the active plan unchanged.", "Save preset"],
+      update: ["Update preset", "Replace the saved settings for “" + name + "” with this draft? Previously shared copies stay unchanged.", "Confirm update"],
+      delete: ["Delete preset", "Remove “" + name + "” from this library? Your active plan and previously shared copies stay unchanged.", "Confirm delete"],
+      rename: ["Rename preset", "Choose a new name for “" + name + "”. The saved settings stay the same.", "Save name"]
+    }[mode];
+    frame(title, heading(presetOwner + "’s library", escapeText(prompt)) + (mode === "delete" || update ? "" :
+      `<label>Preset name<input name="presetName" maxlength="32" placeholder="Friday raid" value="${escapeText(name)}" autocomplete="off"></label>
+       <p>Start with a letter or number. Up to 32 characters.</p>`),
+    draftSummary(item, mode === "delete" || mode === "rename" ? "Saved preview" : "Draft preview"),
+    setupButton(create || update ? "resume" : "library", "Cancel") + setupButton("commit", submit, "", mode === "delete" ? "emergency" : "primary"));
+    scope.elements.presetName?.select();
+  }
+  function commit() {
+    const remove = action === "delete";
+    const name = scope.elements.presetName?.value.trim() ?? (remove ? selected : source);
+    const rename = action === "rename";
+    const message = remove ? library.remove(presetOwner, selected)
+      : library.save(presetOwner, name, rename ? entry() : edited(), rename ? selected : action === "update" ? source : null);
+    if (message) return error(message);
+    if (rename && source === selected) source = name;
+    if (remove && source === selected) source = "";
+    if (!remove && !rename) source = name;
+    selected = remove ? "" : name;
+    notice = (remove ? "Deleted " : rename ? "Renamed to " : "Saved ") + name + ". The active plan is unchanged.";
+    saved();
+  }
+
+  function share(confirm = false) {
+    const item = entry();
+    const peers = otherPlayers();
+    if (!peers.includes(recipient)) recipient = peers[0];
+    const tell = delivery === "Tells";
+    const destination = tell ? "a tell to " + recipient : delivery;
+    const fields = confirm ? `<p>From ${presetOwner} via ${destination}. ${tell ? "Only this healer receives a copy." : "Everyone listening can see this preset."}</p>`
+      : `<div class="setup-pair">${choice("via", "Share via", Lifeline.routes, delivery)}
+        ${tell ? choice("recipient", "Recipient", peers, recipient) : "<p>Everyone listening can see the preset.</p>"}</div>`;
+    frame(confirm ? "Confirm delivery" : "Share preset",
+      heading(escapeText(item.name), "Simulation only. No messages leave this browser.") + fields + timingReview(item.plan) +
+      `<p>Includes the name, spell, targets, team, timing and call channel. Each healer reviews a copy. Personal notes, local channel numbers and hotkeys stay private.</p>`,
+      draftSummary(item, "Shared settings"), setupButton(confirm ? "share" : "library", "Back")
+      + setupButton(confirm ? "send" : "confirm", confirm ? "Send preset" : "Review delivery", "send", "primary",
+        !peers.length || sim.member(presetOwner).status === "Offline"));
+    if (sim.member(presetOwner).status === "Offline" || !peers.length) error("Both healers must be available to share.");
+    scope.onchange = ({target: field}) => {
+      if (field.name === "via") { delivery = field.value; share(); }
+      if (field.name === "recipient") recipient = field.value;
+    };
+  }
+  function send() {
+    const peers = library.send(presetOwner, selected, delivery, recipient);
+    if (!peers.length) return error("Choose another recipient or channel.");
+    const body = heading("Sent for review", "Choose a healer below to open the simulated delivery. Their active plan and saved presets are untouched.")
+      + `<div class="library-tools">${peers.map(peer => setupButton("receive:" + peer, "Review as " + peer, "users")).join("")}</div>`;
+    frame("Shared via " + delivery, body, draftSummary(entry(), "Shared settings"), setupButton("library", "Done"));
+  }
+  function receive(peer) {
+    if (peer && peer !== presetOwner) {
+      presetOwner = peer;
+      selected = source = "";
+    }
+    offer = library.inbox.get(presetOwner);
+    if (!offer) return saved();
+    const body = heading(escapeText(offer.name), "From " + offer.sender + " via " + offer.via + ". Review the settings before adding a new copy to " + presetOwner + "’s library.")
+      + timingReview(offer.plan)
+      + `<label>Save copy as<input name="presetName" value="${escapeText(offer.name)}" maxlength="32"></label>
+      ${offer.plan.channelName ? localNumber() + "<p>Use /list to find your own number for this channel.</p>" : ""}
+      <p>Saving does not activate the plan, write a hotbutton or request a cast.</p>`;
+    frame("Review as " + presetOwner, body, draftSummary(offer, "Incoming preset"),
+      setupButton("decline", "Decline") + setupButton("import", "Save a copy", "save", "primary"));
+  }
+  function handle(key, value) {
+    const {order, plan} = draft;
+    const index = Number(value);
+    switch (key) {
+      case "cancel": return modal.close();
+      case "library": return saved();
+      case "select": selected = list()[index].name; return saved();
+      case "load": load(entry()); notice = "Loaded " + source + " for editing. Apply after reviewing."; break;
+      case "resume": break;
+      case "save":
+      case "update": if (check()) manage(key); return;
+      case "rename":
+      case "delete": return manage(key);
+      case "commit": return commit();
+      case "share": return share();
+      case "confirm": return share(true);
+      case "send": return send();
+      case "receive": return receive(value);
+      case "decline": library.inbox.delete(presetOwner); notice = "Offer dismissed."; return saved();
+      case "import": {
+        const name = scope.elements.presetName.value.trim();
+        const message = library.receive(presetOwner, offer, name, Number(scope.elements.channelNumber?.value));
+        if (message) return error(message);
+        selected = name;
+        notice = name + " saved for " + presetOwner + ". Load it to make changes.";
+        return saved();
+      }
+      case "step": if (index !== 3 || check()) step = index; else return; break;
+      case "back": step--; break;
+      case "next":
+        if (validate()?.[0] <= step && !check()) return;
+        step++; break;
+      case "method":
+        if (!!index !== !!Lifeline.styles[plan.style].direct) chooseStyle(index ? "tank" : "cch");
+        break;
+      case "style": chooseStyle(value); break;
+      case "up":
+      case "down": {
+        const to = index + (key === "up" ? -1 : 1);
+        move(order, index, to);
+        draw();
+        const direction = to === 0 ? "down" : to === order.length - 1 ? "up" : key;
+        scope.querySelector(`[data-setup="${direction}:${to}"]`).focus();
+        return;
+      }
+      case "x":
+      case "add": {
+        const gaps = plan.gaps.split(",");
+        if (key === "x") { order.splice(index, 1); gaps.splice(index, 1); }
+        else { order.push(value); gaps.push(plan.interval); }
+        plan.gaps = gaps.map(gap => String(gap).trim()).join(", ");
+        break;
+      }
+      case "apply":
+        if (!check()) return;
+        if (!sim.applyDraft(edited())) return error("Stop the rotation before applying this draft.");
+        return finishEdit();
+    }
+    draw();
+    if (["style", "method", "step"].includes(key)) scope.querySelector(`[data-setup="${key}:${value}"]`)?.focus({preventScroll: true});
+  }
+  if (openLibrary) saved(); else draw();
 }
 
 function move(list, from, to) {
   list.splice(to, 0, list.splice(from, 1)[0]);
-}
-
-function orderList() {
-  const style = $("[name=style]").value;
-  $("#even-count span").textContent = "Move " + pendingOrder.at(-1) + " to Group 1 for an even rotation.";
-  $("#even-count input").checked = false;
-  $("#order").innerHTML = pendingOrder.map((name, i) => `<div>
-    ${i+1} ${who(sim.member(name))}
-    ${style === "paired" ? "Lane " + "AB"[i%2] : style === "alternate" ? "Tank " + (i%2+1) : ""}
-    ${tool("up-" + i, "up", "Move " + name + " up", !i)}
-    ${tool("down-" + i, "down", "Move " + name + " down", i === pendingOrder.length-1)}
-  </div>`).join("");
 }
 
 function assignment(name) {
@@ -695,7 +1030,7 @@ function assignment(name) {
     $("#detail").innerHTML = role === "Group"
       ? `<label>Group<select name="note">${options(Array.from({length: 12}, (_,i) => "Group " + (i+1)), p.note)}</select></label>`
       : role === "Other" ? `<label>Duty<input required name="note" pattern=".*\\S.*" maxlength="40" value="${p.role === "Other" ? escapeText(p.note) : ""}" placeholder="Cures, spot heals…"></label>`
-      : `<p>${role === "Tank" ? "In the rotation for " : "Reserve for "}${sim.plan.target}</p>`;
+      : `<p>${sim.style.direct ? "On demand · " + sim.target : (role === "Tank" ? "In the rotation for " : "Reserve for ") + sim.plan.target}</p>`;
   };
   detail();
   $("[name=role]").onchange = detail;
@@ -793,15 +1128,6 @@ function action(id) {
     case "history":
       return show("Chain history", `<div class="events">${sim.events.map(e =>
         `<div><time>${e.time}</time><span class="${e.tone}">${escapeText(e.text)}</span></div>`).join("")}</div>`);
-    case "up":
-    case "down": {
-      const to = Number(value) + (key === "up" ? -1 : 1);
-      move(pendingOrder, Number(value), to);
-      orderList();
-      const direction = to === 0 ? "down" : to === pendingOrder.length - 1 ? "up" : key;
-      $(`[data-act="${direction}-${to}"]`).focus();
-      return;
-    }
     case "close":
       sim.clocks.forEach((_, lane) => sim.pause(lane));
       panel.hidden = true;
@@ -922,6 +1248,7 @@ window.onresize = () => panel.removeAttribute("style");
 
 render();
 if (location.hash === "#sentinel") alertSettings();
+if (["#setup", "#presets"].includes(location.hash)) settings(location.hash === "#presets");
 setInterval(() => {
   if (!sim.clocks.some(clock => clock.mode === "running")) {
     if (displayedNotice) drawNotice();

@@ -2,6 +2,7 @@
 local engine = dofile("lifeline/engine.lua")
 engine.presets = dofile("lifeline/presets.lua")
 local connect = dofile("lifeline/sync.lua")
+local makeLibrary = dofile("lifeline/library.lua")
 local count = 0
 local function test(title, check)
     check()
@@ -36,10 +37,17 @@ local function client(me, config)
         h.saved, h.saves = c, h.saves + 1
         return true
     end
+    function h.loadLibrary() return h.savedPresets or {} end
+    function h.saveLibrary(entries)
+        if h.readOnly then return false end
+        h.savedPresets=entries
+        return true
+    end
     function h.notify() h.notices = h.notices + 1 end
     h.state = engine.new(h,config)
     h.state.roster = {liora={},mira={},brom={},aldren={},tamsin={}}
-    h.sync = connect(engine,h,h.state)
+    h.library = makeLibrary(engine,h)
+    h.sync = connect(engine,h,h.state,h.library)
     h.act = h.sync.action
     function h.view() return h.act("view") end
     function h.row(who)
@@ -48,8 +56,10 @@ local function client(me, config)
     end
     function h.receive(sender,route,body)
         local saves, sent, rev = h.saves, #h.out, h.state.revision
+        local libraryRev=h.library.revision
         h.sync.receive(sender,route,body)
         assert(h.saves == saves and #h.out == sent and h.state.revision == rev)
+        assert(h.library.revision==libraryRev)
     end
     return h
 end
@@ -375,6 +385,213 @@ test("long private distributions can reach the last healer before the queue expi
     local lead=client("Liora",c)
     local lines=share(lead,"Tells",people[52])
     assert(#lead.out>144 and #lines>=3)
+end)
+
+local title="Liora's Team_A - v1.2"
+local function sendPreset(h,route,who)
+    local start=#h.out
+    local item=assert(h.act("previewPreset",title))
+    assert(item.config.groups=="" and item.config.other=="" and not item.config.compact and not item.config.follow)
+    local review={name=title,id=item.id,recipient=who}
+    assert(h.act("sendPreset",route,review),h.view().message)
+    local queued=h.view().queued
+    assert(queued>0 and #h.out==start and h.view().route==route)
+    local lines={}
+    for i=1,queued do
+        h.ms=h.ms+1500
+        if h.view().channel then h.act("channel",route) else h.sync.pulse() end
+        lines[i]=body(h.out[start+i])
+        assert(lines[i]:match("^%[LL SY1%] T "))
+    end
+    assert(h.view().queued==0)
+    return lines
+end
+
+test("saved presets are private copies for any named healer and never activate or reply",function()
+    local lead,peer=client("Liora"),client("Outside",plan())
+    local c=longPlan()
+    c.channel,c.target="@Heal_Team","Willow"
+    assert(lead.library.action("create",title,c).ok)
+    local lines=sendPreset(lead,"Tells","Outside")
+    assert(#lines>1 and not lead.view().id and not lead.view().version)
+    for _,line in ipairs(lead.out) do assert(line:find("/tell Outside ",1,true)==1) end
+    peer.state.act("run")
+    local token=peer.state.snapshot().token
+    peer.state.roster={}
+    assert(not deliver(peer,"Tells",lines) and not peer.view().presetOffer)
+    assert(peer.act("trust","Liora"))
+    peer.receive("Liora","Tells",lines[2])
+    assert(not peer.view().presetOffer)
+    assert(not deliver(peer,"Tells",lines) and not peer.state.inbox)
+    local item=assert(peer.view().presetOffer)
+    assert(peer.state.presetInbox=="Liora" and item.name==title and item.sender=="Liora")
+    assert(item.config.channel==c.channel and item.config.target=="Willow" and item.cycle==13.2)
+    assert(not peer.act("accept",item.ticket) and not peer.act("decline",item.ticket))
+    assert(not peer.act("importPreset","stale",title))
+    peer.readOnly=true
+    assert(not peer.act("importPreset",item.ticket,title) and peer.view().presetOffer)
+    peer.readOnly=false
+    assert(peer.library.action("create",title,plan()).ok)
+    assert(not peer.act("importPreset",item.ticket,title:lower()))
+    assert(peer.savedPresets[title].target=="Thorne")
+    assert(peer.act("importPreset",item.ticket,"My copy"))
+    local saved=peer.savedPresets["My copy"]
+    assert(saved.target=="Willow" and saved.channel==c.channel and saved.order==c.order)
+    assert(saved.groups=="" and saved.other=="" and not saved.follow and not saved.compact)
+    assert(not peer.state.presetInbox and not peer.view().presetOffer)
+    assert(not peer.act("importPreset",item.ticket,"Duplicate"))
+    local snapshot=peer.state.snapshot()
+    assert(snapshot.mode=="Running" and snapshot.token==token and snapshot.config.target=="Thorne")
+    assert(#peer.out==0 and peer.saves==0)
+end)
+
+test("independent offers preserve hotkey readiness, including when presets have no assignments",function()
+    local lead,peer=client("Liora",plan()),client("Mira")
+    local hotkeys=assert(deliver(peer,"Group",share(lead,"Group")))
+    local v=lead.view()
+    local c=plan()
+    c.style,c.channel,c.order="Spot heal","Silent",""
+    assert(lead.library.action("create",title,c).ok)
+    local lines=sendPreset(lead,"Raid")
+    assert(lead.out[#lead.out]:match("^/rsay ") and deliver(peer,"Raid",lines).ticket==hotkeys.ticket)
+    local item=assert(peer.view().presetOffer)
+    assert(item.config.style=="Spot heal" and item.config.order=="" and not item.drafts)
+    assert(v.version==lead.view().version and lead.row("Mira").status=="Pending")
+    assert(not peer.act("importPreset",hotkeys.ticket,title))
+    assert(peer.act("accept",hotkeys.ticket) and peer.view().presetOffer.ticket==item.ticket)
+    assert(peer.act("ready",hotkeys.ticket))
+    lead.receive("Mira","Tells",body(peer.out[#peer.out]))
+    assert(lead.row("Mira").status=="Ready")
+    deliver(peer,"Group",sendPreset(lead,"Group"))
+    assert(lead.out[#lead.out]:match("^/gsay "))
+    assert(not peer.act("dismissPreset",item.ticket) and not peer.act("importPreset",item.ticket,title))
+    assert(peer.act("dismissPreset",peer.view().presetOffer.ticket))
+    assert(not peer.view().presetOffer and peer.view().accepted.ready and peer.library.revision==0 and #peer.out==2)
+end)
+
+test("preset review rejects changed plans, invalid names, lost channels and expired offers",function()
+    local lead,peer=client("Liora"),client("Mira")
+    assert(lead.library.action("create",title,longPlan()).ok)
+    local review={name=title,id=lead.act("previewPreset",title).id}
+    for _,who in ipairs({"","Liora","liora","Mira /say bad",string.rep("a",33)}) do
+        review.recipient=who
+        assert(not lead.act("sendPreset","Tells",review))
+    end
+    review.recipient="Mira"
+    assert(not lead.act("sendPreset","/1 Heals /say",review))
+    lead.blocked="Group"
+    assert(not lead.act("sendPreset","Group",review))
+    assert(lead.library.action("update",title,plan("Paired CCH")).ok)
+    assert(not lead.act("sendPreset","Tells",review) and #lead.out==0)
+    review.id=lead.act("previewPreset",title).id
+    assert(lead.act("sendPreset","/2 Heals",review) and not lead.act("sendPreset","Raid",review))
+    lead.sync.pulse()
+    assert(#lead.out==0)
+    lead.act("channel","/2 Wrong")
+    assert(lead.view().queued==0 and #lead.out==0)
+    local lines=sendPreset(lead,"/2 Heals")
+    assert(lead.out[#lead.out]:match("^/2 "))
+    assert(not deliver(peer,"/8 Heals",lines))
+    local item=assert(peer.view().presetOffer)
+    assert(item.route=="/8 Heals" and item.config.preset=="Paired CCH")
+    peer.ms=peer.ms+181000
+    peer.sync.pulse()
+    assert(not peer.state.presetInbox and not peer.act("importPreset",item.ticket,title))
+    deliver(peer,"Raid",lines)
+    assert(peer.act("trust","Aldren") and not peer.view().presetOffer)
+    assert(peer.act("trust",""))
+    deliver(peer,"Raid",lines)
+    assert(peer.view().presetOffer)
+    peer.state.roster.liora=nil
+    assert(not peer.act("importPreset",item.ticket,title) and peer.act("dismissPreset",item.ticket))
+    deliver(peer,"Group",lines)
+    assert(peer.view().presetOffer)
+    peer.sync.leave()
+    assert(not peer.state.presetInbox and not peer.view().presetOffer and #peer.out==0)
+end)
+
+test("preset checksums, canonical fields, name bounds and envelope type are verified",function()
+    local lead,peer=client("Liora"),client("Mira")
+    assert(lead.library.action("create",title,plan()).ok)
+    local line=sendPreset(lead,"Raid")[1]
+    local payload=assert(line:match("1/1 (.+)$"))
+    local fields=assert(payload:match("^[^|]+|(.+)$"))
+    peer.receive("Liora","Raid",line:gsub("Thorne","Thorna"))
+    peer.receive("Liora","Raid",line:gsub(" T "," P "))
+    for _,bad in ipairs({"@Name","Name@","/cast","_","-",string.rep("X",33),"Title|bad",""}) do
+        local data=bad.."|"..fields
+        peer.receive("Liora","Raid",("[LL SY1] T Liora 1 %s 1/1 %s"):format(engine.tag(data),data))
+    end
+    for _,data in ipairs({fields,payload.."|keep",(payload:gsub("Thorne","99"))}) do
+        peer.receive("Liora","Raid",("[LL SY1] T Liora 1 %s 1/1 %s"):format(engine.tag(data),data))
+    end
+    assert(not peer.view().presetOffer and not peer.view().offer and peer.notices==0)
+    deliver(peer,"Raid",{line,line})
+    assert(peer.notices==1 and peer.view().presetOffer)
+end)
+
+test("Modern preset sharing requires fresh confirmation and an explicit inbox save",function()
+    local lead,peer=client("Liora"),client("Outside")
+    assert(lead.library.action("create","A different plan",plan()).ok)
+    assert(lead.library.action("create",title,plan("No downtime CCH")).ok)
+    local function window(h)
+        local click,inputs,shown=nil,{},{}
+        local function noop() end
+        local ui={SameLine=noop, TextWrapped=noop, Separator=noop, SetNextItemWidth=noop,
+            BeginChild=function() return true end, EndChild=noop,
+            InputText=function(id,current) return inputs[id] or current end}
+        local factory=assert(loadfile("lifeline/ui/modern/lib/sharing.lua","t",
+            setmetatable({ui=ui},{__index=_G})))()
+        local render=factory({
+            at=noop,text=noop,combo=function(id,current) return inputs[id] or current end,
+            button=function(label,_,_,disabled)
+                if disabled then return end
+                shown[label]=true
+                if click==label then click=nil return true end
+            end
+        })
+        local p={sync=h.act,library=h.library.action}
+        local function draw(label,requested)
+            local s=h.state.snapshot()
+            s.libraryRevision=h.library.revision
+            click,shown=label,{}
+            render(p,s,{},1,requested,requested and title)
+            assert(not click,"Missing control "..tostring(click))
+            return shown
+        end
+        return draw,inputs
+    end
+    local send,input=window(lead)
+    assert(not send(nil,"Presets")["Review share"])
+    input["##presetRecipient"]="Outside"
+    send("Review share")
+    assert(lead.library.action("update",title,plan("Alternating tanks")).ok)
+    assert(not send()["Confirm send"])
+    send("Review share")
+    input["##presetRecipient"]="Other"
+    assert(not send()["Confirm send"])
+    input["##presetRecipient"]="Outside"
+    send("Review share")
+    send("Cancel")
+    assert(lead.view().queued==0)
+    send("Review share")
+    send("Confirm send")
+    assert(lead.view().queued>0 and #lead.out==0)
+    for _=1,lead.view().queued do
+        lead.ms=lead.ms+1500
+        lead.sync.pulse()
+        local line=lead.out[#lead.out]
+        assert(line:match("^/tell Outside "))
+        peer.receive("Liora","Tells",body(line))
+    end
+    local receive,fields=window(peer)
+    local controls=receive()
+    assert(controls["Save copy"] and controls.Dismiss and not controls["Accept plan"])
+    assert(not peer.savedPresets and not peer.view().offer)
+    fields["##presetCopy"]="Raid copy"
+    receive("Save copy")
+    assert(peer.savedPresets["Raid copy"].preset=="Alternating tanks" and not peer.view().presetOffer)
+    assert(#peer.out==0 and not peer.state.snapshot().configured)
 end)
 
 print(count.." sync checks passed")

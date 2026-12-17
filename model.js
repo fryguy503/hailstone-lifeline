@@ -17,6 +17,7 @@ class Lifeline {
     cure: { name: "Cure", spell: "Cure Poison", direct: true, current: true }
   };
   static channels = ["Raid", "Group", "Joined channel", "Silent"];
+  static tanks = ["Thorne", "Kael", "Velora"];
   static validNumber(n) { return Number.isInteger(n) && n >= 1 && n <= 10; }
   static spells = ["Complete Heal", "Greater Healing", "Superior Healing", "Remedy"];
   static routes = ["Tells", "Raid", "Group", ...Array.from({length: 10}, (_, i) => "Channel " + (i + 1))];
@@ -215,6 +216,77 @@ class Lifeline {
       p.cast, p.recovery, p.recast, p.buffer, this.order, this.backup?.name]);
   }
 
+  // Presets hold validated rehearsal choices only. Never retain a character's
+  // notes, commands, approvals or local channel number in a delivery.
+  preset(draft, sharing = false) {
+    const {plan: p, order, backup = ""} = draft || {};
+    if (!p || !Object.hasOwn(Lifeline.styles, p.style) || typeof p.style !== "string") return;
+    const style = Lifeline.styles[p.style];
+    const cleric = name => this.member(name)?.job === "Cleric";
+    if (!Array.isArray(order) || order.length < (p.style === "paired" ? 4 : 2)
+        || new Set(order).size !== order.length || !order.every(cleric)
+        || (backup !== "" && (!cleric(backup) || order.includes(backup)))) return;
+    if (!Lifeline.channels.includes(p.channel) && !(p.channel === "Tell next" && !style.direct)) return;
+    if (style.callsOnly && p.channel === "Silent") return;
+    const plan = {style: p.style, channel: p.channel, interval: 3};
+    if (!style.callsOnly) {
+      if (!Lifeline.spellsFor(p.style).includes(p.spell)) return;
+      plan.spell = p.spell;
+    }
+    if (!style.current && !style.ownGroup) {
+      if (!Lifeline.tanks.includes(p.target)) return;
+      plan.target = p.target;
+    }
+    if (p.style === "alternate") {
+      if (order.length % 2 || !Lifeline.tanks.includes(p.second) || p.second === p.target) return;
+      plan.second = p.second;
+    }
+    if (p.channel === "Joined channel") {
+      if (typeof p.channelName !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(p.channelName)) return;
+      plan.channelName = p.channelName;
+      if (!sharing) {
+        if (!Lifeline.validNumber(p.channelNumber)) return;
+        plan.channelNumber = p.channelNumber;
+      }
+    }
+    const seconds = (value, min) => Number.isFinite(value) && value >= min && value <= 60
+      && Math.round(value * 1000) / 1000 === value;
+    if (p.style === "continuous") {
+      for (const key of ["cast", "recovery", "recast", "buffer"]) {
+        if (!seconds(p[key], key === "cast" ? .001 : 0)) return;
+        plan[key] = p[key];
+      }
+      plan.gaps = Lifeline.spacing(plan, order.length);
+      if (!Lifeline.validGaps(plan.gaps)) return;
+      plan.interval = plan.gaps[0];
+    } else if (style.timed) {
+      if (!seconds(p.interval, .5)) return;
+      plan.interval = p.interval;
+      if (p.style === "stagger") {
+        if (!Array.isArray(p.gaps) || p.gaps.length !== order.length || !p.gaps.every(gap => seconds(gap, .5))) return;
+        plan.gaps = [...p.gaps];
+      }
+    }
+    return {plan, order: [...order], backup: style.direct ? "" : backup};
+  }
+
+  applyDraft(draft) {
+    const validated = this.preset(draft);
+    if (!validated || !this.idle) return false;
+    const {plan, order, backup} = validated;
+    const previous = this.signature;
+    const revision = this.revision;
+    if (!this.configure(plan, order)) return false;
+    for (const person of this.people) {
+      if (order.includes(person.name)) Object.assign(person, {role: "Tank", note: ""});
+      else if (person.name === backup) Object.assign(person, {role: "Backup", note: ""});
+      else if (person.role === "Tank" || (!this.style.direct && person.role === "Backup"))
+        Object.assign(person, {role: "Group", note: "Group 1"});
+    }
+    this.revision = revision + Number(previous !== this.signature);
+    return true;
+  }
+
   configure(plan, order, release = null) {
     const previous = this.signature;
     if (plan.channel === "Joined channel" &&
@@ -266,7 +338,7 @@ class Lifeline {
       this.reset();
     }
     Object.assign(p, { role, note });
-    this.log(name + " assigned to " + (note || role + " • " + this.plan.target) + ".");
+    this.log(name + " assigned to " + (note || role + " • " + (this.style.direct ? this.target : this.plan.target)) + ".");
     return true;
   }
 
@@ -474,5 +546,81 @@ class Lifeline {
     return "";
   }
 }
+
+// Each simulated player has a private library. Invitations only live for
+// the rehearsal session, even when the browser can retain saved presets.
+Lifeline.PresetBook = class {
+  static limit = 24;
+  static validName(name) {
+    return typeof name === "string" && /^[a-z0-9][a-z0-9 ._'-]{0,31}$/i.test(name) && name === name.trim();
+  }
+  constructor(sim, storage) {
+    this.sim = sim;
+    this.storage = storage;
+    this.books = new Map();
+    this.inbox = new Map();
+  }
+  key(who) { return "lifeline.rehearsal.presets.v1." + who; }
+  list(who) {
+    if (!this.sim.member(who)) return [];
+    if (!this.books.has(who)) {
+      const items = [];
+      try {
+        const raw = JSON.parse(this.storage?.getItem(this.key(who)) || "[]");
+        for (const entry of raw.slice(0, Lifeline.PresetBook.limit)) {
+          const draft = this.sim.preset(entry);
+          if (draft && Lifeline.PresetBook.validName(entry.name)
+              && !items.some(item => item.name.toLowerCase() === entry.name.toLowerCase()))
+            items.push({name: entry.name, ...draft});
+        }
+      } catch { /* Ignore unreadable browser data. */ }
+      this.books.set(who, items);
+    }
+    return structuredClone(this.books.get(who));
+  }
+  commit(who, entries) {
+    try {
+      this.storage?.setItem(this.key(who), JSON.stringify(entries));
+    } catch { return "Browser storage is full or unavailable. Your presets are unchanged."; }
+    this.books.set(who, entries);
+    return "";
+  }
+  save(who, name, draft, replace = null) {
+    if (!this.sim.member(who) || !Lifeline.PresetBook.validName(name))
+      return "Start with a letter or number. Use up to 32 letters, numbers, spaces, periods, dashes, underscores or apostrophes.";
+    const validated = this.sim.preset(draft);
+    if (!validated) return "Check this plan in Setup before saving.";
+    const entries = this.list(who);
+    const index = entries.findIndex(item => item.name === replace);
+    if (replace !== null && index < 0) return "The original preset is missing. Save a new copy.";
+    if (entries.some((item, i) => i !== index && item.name.toLowerCase() === name.toLowerCase()))
+      return "That name already exists. Choose a different name to keep both.";
+    if (index < 0 && entries.length >= Lifeline.PresetBook.limit) return "All 24 slots are full. Delete a preset or update an existing one.";
+    entries[index < 0 ? entries.length : index] = {name, ...validated};
+    return this.commit(who, entries);
+  }
+  remove(who, name) {
+    const entries = this.list(who);
+    if (!entries.some(item => item.name === name)) return "Preset no longer exists.";
+    return this.commit(who, entries.filter(item => item.name !== name));
+  }
+  send(sender, name, via, recipient) {
+    const entry = this.list(sender).find(item => item.name === name);
+    if (!entry || !Lifeline.routes.includes(via) || this.sim.member(sender).status === "Offline") return [];
+    const draft = this.sim.preset(entry, true);
+    const peers = this.sim.people.filter(p => p.name !== sender && p.status !== "Offline"
+      && (via !== "Tells" || p.name === recipient)).map(p => p.name);
+    for (const peer of peers) {
+      this.inbox.set(peer, {sender, via, name, ...structuredClone(draft)});
+    }
+    return peers;
+  }
+  receive(who, offer, name, channelNumber) {
+    if (!offer || offer !== this.inbox.get(who)) return "This offer changed. Review the latest one.";
+    const error = this.save(who, name, {...offer, plan: {...offer.plan, channelNumber}});
+    if (!error) this.inbox.delete(who);
+    return error;
+  }
+};
 
 if (typeof module !== "undefined") module.exports = Lifeline;

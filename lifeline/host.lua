@@ -7,6 +7,7 @@ return function(mq, client, engine)
     local suffix = engine.tag(world .. "|" .. host.me) .. ".lua"
     local file = mq.configDir .. "/plan-" .. suffix
     local alertsFile = mq.configDir .. "/alerts-" .. suffix
+    local libraryFile = mq.configDir .. "/presets-" .. suffix
 
     function host.present()
         local p = client.player()
@@ -33,6 +34,21 @@ return function(mq, client, engine)
     function host.saveAlerts(settings)
         if not host.present() or world=="" then return false end
         return pcall(mq.pickle,alertsFile,{character=host.me,world=world,alerts=settings})
+    end
+    function host.loadLibrary()
+        local ok,data=pcall(dofile,libraryFile)
+        -- Hailstone reports a missing settings file as "cannot open <path>".
+        -- A syntax error or another character's file must never be replaced by an empty library.
+        if not ok and type(data)=="string" and data:match("^cannot open ") then return {} end
+        if ok and type(data)=="table" and data.character==host.me and data.world==world
+            and type(data.presets)=="table" then return data.presets end
+        return false
+    end
+    function host.saveLibrary(presets)
+        if not host.present() or world=="" then return false end
+        local current=client.server() or {}
+        if (current.world or current.name)~=world then return false end
+        return pcall(mq.pickle,libraryFile,{character=host.me,world=world,presets=presets})
     end
 
     local function matchingPC(id)

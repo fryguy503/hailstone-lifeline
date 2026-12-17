@@ -14,13 +14,19 @@ while not inZone() do mq.delay(200) end
 
 local host = connect(mq,client,engine)
 local state = engine.new(host,host.load())
+local library = require("library")(engine,host)
 local alerts = notifications(mq,host)
 state.alert = alerts.emit
-local sync = link(engine,host,state)
+local sync = link(engine,host,state,library)
 host.refresh(state)
 host.listen(state,sync)
 
-client.ui_function("snapshot",state.snapshot)
+client.ui_function("snapshot",function()
+    local s=state.snapshot()
+    s.libraryRevision=library.revision
+    return s
+end)
+client.ui_function("library",library.action)
 client.ui_function("draft",state.draft)
 client.ui_function("act",state.act)
 client.ui_function("sync",sync.action)
@@ -28,11 +34,7 @@ client.ui_function("alerts",alerts.action)
 client.ui_function("preset",engine.presets.apply)
 client.ui_function("timing",host.timing)
 client.ui_function("room",host.room)
-client.ui_function("schedule",function(c)
-    local p, why=engine.parse(c,host.me)
-    if not p then return {error=why} end
-    return {gap=p.gaps[1],cycle=p.cycle,count=#p.order,lane=p.lane}
-end)
+client.ui_function("schedule",state.schedule)
 client.menu("Lifeline","/lifeline")
 mq.bind("/lifeline",function(verb, token)
     verb = (verb or ""):lower()

@@ -1,4 +1,4 @@
--- Hotkey proposals carry typed plan fields, never commands, key bindings or social slots.
+-- Hotkey proposals and named presets carry typed fields, never commands, bindings or slots.
 -- A short checksum detects chat damage. The receiving player decides whom to trust.
 local prefix = "[LL SY1] "
 local partSize, maxParts, lifetime = 144, 7, 180000
@@ -40,6 +40,18 @@ local function decode(engine,raw,me)
     end
     local p=engine.parse(c,me)
     if p and encode(p)==raw then return p end
+end
+
+-- A preset name can include both underscores and spaces. Only the name field uses
+-- @ as a space so existing channel names and hotkey plans keep their wire format.
+local function presetName(s)
+    return type(s)=="string" and #s<=32 and s:sub(-1)~=" " and s:match("^[A-Za-z0-9][A-Za-z0-9 ._'%-]*$")
+end
+local function decodePreset(engine,data,me)
+    local title,fields=data:match("^([^|]+)|(.+)$")
+    if not title then return end
+    title=title:gsub("@"," ")
+    if presetName(title) then return decode(engine,fields,me),title end
 end
 
 local function assignments(p)
@@ -85,17 +97,20 @@ local function validRoute(route)
     return route=="Raid" or route=="Group" or route=="Tells" or numbered(route)
 end
 
-return function(engine,host,state)
+return function(engine,host,state,library)
     local me=host.me
     local sync={}
     local current,raw,digest,revision,board
-    local sent,queue,offer,accepted
+    local sent,queue,offer,accepted,presetOffer
     local trusted,partial,latest="",{},{}
     local nextSend,lastVersion=0,0
-    local message="Review your saved plan before sharing."
+    local message="Review settings and recipients before sharing."
     local function report(text) message=text return false end
     local function dismiss()
         offer,state.inbox=nil,nil
+    end
+    local function dismissPreset()
+        presetOffer,state.presetInbox=nil,nil
     end
     function sync.cancel()
         if queue then report("Sharing stopped. Resend to reach missing healers.") end
@@ -104,6 +119,7 @@ return function(engine,host,state)
     function sync.leave()
         sync.cancel()
         dismiss()
+        dismissPreset()
     end
     local function refresh()
         if revision==state.revision then return end
@@ -111,7 +127,7 @@ return function(engine,host,state)
         current=engine.parse(state.config,me)
         raw=current and encode(current)
         digest=raw and engine.tag(raw)
-        if queue and queue.raw~=raw then sync.cancel() end
+        if queue and queue.kind=="P" and queue.raw~=raw then sync.cancel() end
         if accepted and accepted.raw~=raw then accepted=nil end
         board={}
         if not current then return end
@@ -128,6 +144,7 @@ return function(engine,host,state)
         local now=host.now()
         for k,v in pairs(partial) do if v.expires<=now then partial[k]=nil end end
         if offer and offer.expires<=now then dismiss() report("Offer expired. Ask for a resend.") end
+        if presetOffer and presetOffer.expires<=now then dismissPreset() report("Preset expired. Ask for a resend.") end
     end
     local function view()
         refresh()
@@ -141,14 +158,33 @@ return function(engine,host,state)
                 r.status=not sent and "Unsent" or sent.raw~=raw and "Needs update" or entry or "Unsent"
             end
         end
-        return {rows=board,recipients=recipients,id=digest,offer=offer,accepted=accepted,
-            trusted=trusted,message=message,route=sent and sent.route,
+        return {rows=board,recipients=recipients,id=digest,offer=offer,accepted=accepted,presetOffer=presetOffer,
+            trusted=trusted,message=message,route=queue and queue.route or sent and sent.route,
             updated=sent and sent.raw~=raw,version=sent and sent.version,
             warning=current and current.warning, cycle=current and current.cycle,
             queued=queue and #queue.lines or 0,channel=queue and numbered(queue.route) and queue.route}
     end
 
-    -- Only a local Distribute press creates this queue. It holds plan messages exclusively.
+    local function nextVersion()
+        lastVersion=math.max(lastVersion+1,host.epoch and host.epoch() or os.time())
+        return lastVersion
+    end
+    -- Only a confirmed press creates a queue. A preset uses its own revision and
+    -- recipient, independent of the active plan and the readiness board.
+    local function enqueue(kind,data,version,id,route,destinations)
+        if route~="Tells" then
+            destinations[1]=numbered(route) or (route=="Group" and "/gsay " or "/rsay ")
+        end
+        local total=math.ceil(#data/partSize)
+        local lines={}
+        for _,to in ipairs(destinations) do
+            for i=1,total do
+                local chunk=data:sub((i-1)*partSize+1,i*partSize)
+                lines[#lines+1]=to..prefix..("%s %s %d %s %d/%d %s"):format(kind,me,version,id,i,total,chunk)
+            end
+        end
+        queue={route=route,lines=lines,raw=data,kind=kind,expires=host.now()+math.max(lifetime,#lines*1600+10000)}
+    end
     local function distribute(route,id)
         refresh()
         if not current or id~=digest or queue or not validRoute(route) or not host.present() then
@@ -164,28 +200,45 @@ return function(engine,host,state)
             end
         end
         if not next(peers) then return report("Add other healers in Setup first.") end
-        if route~="Tells" then
-            destinations[1]=numbered(route) or (route=="Group" and "/gsay " or "/rsay ")
-        end
         if not sent or sent.raw~=raw then
-            lastVersion=math.max(lastVersion+1,host.epoch and host.epoch() or os.time())
-            sent={version=lastVersion,status=peers,raw=raw}
+            sent={version=nextVersion(),status=peers,raw=raw}
         end
         sent.route=route
-        local total=math.ceil(#raw/partSize)
-        local lines={}
-        for _,to in ipairs(destinations) do
-            for i=1,total do
-                local chunk=raw:sub((i-1)*partSize+1,i*partSize)
-                lines[#lines+1]=to..prefix..("P %s %d %s %d/%d %s"):format(me,sent.version,digest,i,total,chunk)
-            end
-        end
-        queue={route=route,lines=lines,raw=raw,expires=host.now()+math.max(lifetime,#lines*1600+10000)}
+        enqueue("P",raw,sent.version,digest,route,destinations)
         message="Sharing via "..route..". Replies arrive by tell."
         return true
     end
+    local function previewPreset(title)
+        if not library or not presetName(title) then return end
+        local entry=library.action("load",title)
+        if not entry.ok or not presetName(entry.name) then return end
+        local p=engine.parse(entry.config,me)
+        if not p then return end
+        local data=entry.name:gsub(" ","@").."|"..encode(p)
+        local public=safe(data) and decodePreset(engine,data,me)
+        if not public then return end
+        return {name=entry.name,id=engine.tag(data),config=public.c,cycle=public.cycle},data
+    end
+    local function sendPreset(route,review)
+        if queue or not validRoute(route) or not host.present() or type(review)~="table" then
+            return report("Review the preset and channel again.")
+        end
+        local item,data=previewPreset(review.name)
+        if not item or item.id~=review.id then return report("Preset changed. Review the saved copy again.") end
+        if not host.canSend(route) then return report("Join the selected group or raid first.") end
+        local destinations={}
+        if route=="Tells" then
+            if not name(review.recipient) or eq(review.recipient,me) then
+                return report("Enter the character name of another player.")
+            end
+            destinations[1]="/tell "..review.recipient.." "
+        end
+        enqueue("T",data,nextVersion(),item.id,route,destinations)
+        message="Sharing preset via "..route..". Keep Sync open until sent."
+        return true
+    end
     function sync.pulse(verified)
-        if offer and offer.expires<=host.now() then prune() end
+        if (offer and offer.expires<=host.now()) or (presetOffer and presetOffer.expires<=host.now()) then prune() end
         if not queue then return end
         refresh()
         if not queue then return end
@@ -202,8 +255,9 @@ return function(engine,host,state)
         nextSend=host.now()+1250
         if host.send(table.remove(queue.lines,1))==false then sync.cancel() return end
         if #queue.lines==0 then
+            message=queue.kind=="T" and "Preset share requested. Ask the recipient to check Sync > Inbox." or
+                "Share requested. Check responses or resend if chat was filtered."
             queue=nil
-            message="Share requested. Check responses or resend if chat was filtered."
         end
     end
 
@@ -229,15 +283,20 @@ return function(engine,host,state)
         prune()
         local body=line:sub(#prefix+1)
         if body:sub(1,2)=="A " then return acknowledge(sender,route,body) end
-        if not activeSender(sender,route) or (offer and not eq(offer.sender,sender)) then return end
-        local from,version,id,i,n,chunk=body:match("^P (%a+) (%d+) (%x+) (%d)/(%d) (.+)$")
+        if not activeSender(sender,route) then return end
+        local kind,from,version,id,i,n,chunk=body:match("^([PT]) (%a+) (%d+) (%x+) (%d)/(%d) (.+)$")
         if not from or not eq(sender,from) or #id~=8 or #version>10 or not safe(chunk) then return end
         version,i,n=tonumber(version),tonumber(i),tonumber(n)
         if version==0 or i<1 or i>n or n>maxParts or #chunk>partSize or (i<n and #chunk~=partSize) then return end
-        local key=sender:lower()
+        local key,pending=sender:lower(),offer
+        if kind=="T" then
+            if not library then return end
+            key,pending="preset."..key,presetOffer
+        end
+        if pending and not eq(pending.sender,sender) then return end
         local last=latest[key]
         if last and (version<last.version or version==last.version and id~=last.id) then return end
-        if offer and offer.version==version and offer.id==id then return end
+        if pending and pending.version==version and pending.id==id then return end
         local parts=partial[key]
         if not parts or parts.version<version or (parts.version==version and parts.route~=route) then
             parts={version=version,id=id,n=n,route=route,expires=host.now()+30000}
@@ -250,17 +309,25 @@ return function(engine,host,state)
         partial[key]=nil
         local data=table.concat(parts,"",1,n)
         if engine.tag(data)~=id then return end
-        local plan=decode(engine,data,me)
-        if not plan or not assigned(plan,me) then return end
+        local plan,title
+        if kind=="T" then plan,title=decodePreset(engine,data,me)
+        else plan=decode(engine,data,me) end
+        if not plan or (kind=="P" and not assigned(plan,me)) then return end
         latest[key]={version=version,id=id}
         local ticket=key.."."..version.."."..id
-        offer={sender=sender,version=version,id=id,route=route,ticket=ticket,raw=data,
-            config=plan.c,spell=plan.c.spell,slot=row(plan,me),drafts=drafts(engine,plan.c,me),cycle=plan.cycle,
-            warning=plan.warning,expires=host.now()+lifetime}
-        state.inbox=sender
-        message=sender.." shared hotkeys. Review before accepting."
+        local item={sender=sender,version=version,id=id,route=route,ticket=ticket,
+            config=plan.c,cycle=plan.cycle,warning=plan.warning,expires=host.now()+lifetime}
+        if kind=="T" then
+            item.name=title
+            presetOffer,state.presetInbox=item,sender
+            message=sender.." shared a preset. Review it before saving a copy."
+        else
+            item.raw,item.spell,item.slot,item.drafts=data,plan.c.spell,row(plan,me),drafts(engine,plan.c,me)
+            offer,state.inbox=item,sender
+            message=sender.." shared hotkeys. Review before accepting."
+            if state.alert then state.alert("offer",sender) end
+        end
         if host.notify then host.notify(message.." Open /lifeline sync.") end
-        if state.alert then state.alert("offer",sender) end
     end
     local function reply(item,status)
         local line=("/tell %s %sA %s %d %s %s"):format(item.sender,prefix,item.sender,item.version,item.id,status)
@@ -271,6 +338,8 @@ return function(engine,host,state)
     function sync.action(action,value,extra)
         if action=="view" then return view() end
         if action=="send" then return distribute(value,extra) end
+        if action=="previewPreset" then return (previewPreset(value)) end
+        if action=="sendPreset" then return sendPreset(value,extra) end
         if action=="cancel" then sync.cancel() return true end
         if action=="channel" then
             if queue and numbered(queue.route) then sync.pulse(value or "") end
@@ -280,12 +349,29 @@ return function(engine,host,state)
             if value~="" and not name(value) then return report("Enter one coordinator name or clear the field.") end
             trusted,partial=value,{}
             if offer and not activeSender(offer.sender,offer.route) then dismiss() end
+            if presetOffer and not activeSender(presetOffer.sender,presetOffer.route) then dismissPreset() end
             message=trusted=="" and "Listening to raid members and group chat." or "Listening only to "..trusted.."."
             return true
         end
         refresh()
         prune()
         if not host.present() then return report("Return to the zone first.") end
+        if action=="importPreset" or action=="dismissPreset" then
+            local item=presetOffer
+            if not item or item.ticket~=value then
+                return report("Preset changed. Review the sender and settings again.")
+            end
+            if action=="importPreset" then
+                if not activeSender(item.sender,item.route) then return report("Sender left your raid. Dismiss this offer.") end
+                local result=library.action("create",extra,item.config)
+                if not result.ok then return report(result.message) end
+                message="Saved "..result.name..". Open Setup to edit or use your copy."
+            else
+                message="Preset dismissed."
+            end
+            dismissPreset()
+            return true
+        end
         if action=="ready" then
             if not accepted or accepted.ticket~=value or accepted.raw~=raw then return report("Review the current plan first.") end
             local last=latest[accepted.sender:lower()]

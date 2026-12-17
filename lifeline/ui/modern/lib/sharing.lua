@@ -4,6 +4,8 @@ return function(u)
     local blue,pale,dim,green,gold,violet=u.blue,u.pale,u.dim,u.green,u.gold,u.violet
     local tab,review,saved,feedback,confirmation,trust,follow,seen,plan
     local route="Tells"
+    local presetRoute,recipient="Tells",""
+    local selected,names,revision,preview,seenPreset,copyName,showPreset
 
     local function routes(api)
         local options={"Tells","Raid","Group"}
@@ -16,12 +18,17 @@ return function(u)
         end
         return options
     end
-    local function joined(options,label)
+    local function listed(options,label)
         for _,r in ipairs(options) do if r==label then return r end end
         return ""
     end
     local function shift(nextTab)
         tab,confirmation,review,feedback=nextTab,nil,nil,nil
+    end
+    local function progress(p,v)
+        if button("Stop sharing",140,"warn") then p.sync("cancel") end
+        ui.SameLine() text(blue,("%d messages left   /   %s"):format(v.queued,v.route))
+        if v.channel then text(dim,"Keep Sync open while the joined channel is verified.") end
     end
     local function summary(c,cycle)
         local style=c.preset~="" and c.preset or c.style
@@ -42,7 +49,7 @@ return function(u)
     local function distribute(p,s,v,api,scale)
         if not s.configured then text(dim,"Save a plan in Setup to distribute hotkeys.") return end
         local options=routes(api)
-        if joined(options,route)=="" then route="Tells" confirmation=nil end
+        if listed(options,route)=="" then route="Tells" confirmation=nil end
         summary(s.config,v.cycle)
         if v.warning and s.config.preset~="No downtime CCH" then text(gold,v.warning) end
         ui.Separator()
@@ -67,9 +74,7 @@ return function(u)
         ui.EndChild()
         ui.Separator()
         if v.queued>0 then
-            if button("Stop sharing",140,"warn") then p.sync("cancel") end
-            ui.SameLine() text(blue,("%d messages left   /   %s"):format(v.queued,v.route))
-            if v.channel then text(dim,"Keep Sync open while the joined channel is verified.") end
+            progress(p,v)
         else
             text(dim,"Share via")
             at(93)
@@ -95,6 +100,105 @@ return function(u)
         text(dim,"Ready is confirmed by each healer. It does not verify placement or spell readiness.")
     end
 
+    -- Match the public fields actually carried by chat. Never show a local note
+    -- in the preview or imply the recipient is accepting an active assignment.
+    local function details(item,scale)
+        local c=item.config
+        if ui.BeginChild("PresetSummary##"..item.id,0,176*scale,true) then
+            local chain=c.preset~=""
+            local relay=c.style=="Call relay"
+            local mode=chain and c.preset or c.style
+            text(blue,mode..(chain and not relay and ("    /    %gs cycle"):format(item.cycle) or ""))
+            if not relay then ui.TextWrapped("Spell     "..c.spell) end
+            local target=c.target~="" and c.target or c.style=="Group heal" and "Your group" or "Selected player"
+            ui.TextWrapped("Target     "..target..(c.second~="" and "   /   "..c.second or ""))
+            if c.order~="" then ui.TextWrapped((chain and "Order     " or "Healers     ")..c.order) end
+            if c.backup~="" then text(violet,"Backup     "..c.backup) end
+            if chain and not relay then
+                if mode=="No downtime CCH" then
+                    ui.TextWrapped(("Cast %gs    /    Recovery %gs    /    Recast %gs    /    Buffer %gs"):
+                        format(c.cast,c.recovery,c.recast,c.buffer))
+                elseif mode=="Staggered CCH" and c.gaps~="" then
+                    ui.TextWrapped("Seconds after each turn     "..c.gaps)
+                else
+                    local lane=mode=="Paired CCH" and ("    /    Backup lane "..(c.lane==1 and "A" or "B")) or ""
+                    text(dim,("%gs between turns"):format(c.interval)..lane)
+                end
+            end
+            ui.TextWrapped("Call channel     "..c.channel)
+        end
+        ui.EndChild()
+    end
+    local function presets(p,s,v,api,scale)
+        text(blue,"SHARE A SAVED PRESET")
+        text(dim,"Send a reusable copy. Recipients can edit it in Setup before using it.")
+        if v.queued>0 then progress(p,v) return end
+        if not names or revision~=s.libraryRevision then
+            local library=p.library and p.library("list")
+            if library and not library.ok then text(gold,library.message) return end
+            names,revision,preview,confirmation=library and library.names or {},s.libraryRevision,nil,nil
+            if listed(names,selected)=="" then selected=names[1] end
+        end
+        if not selected then
+            text(gold,"Save a named preset in Setup first.")
+            return
+        end
+        text(dim,"Preset")
+        at(98)
+        local nextName=combo("sharedPreset",selected,names,349)
+        if selected~=nextName then selected,preview,confirmation=nextName,nil,nil end
+        if not preview then preview=p.sync("previewPreset",selected) end
+        if not preview then text(gold,"Open this preset in Setup and check the saved settings.") return end
+        details(preview,scale)
+        text(dim,"Includes the names above. Private notes, display settings and hotbuttons stay local.")
+        local options=routes(api)
+        if listed(options,presetRoute)=="" then presetRoute,confirmation="Tells",nil end
+        text(dim,"Send via")
+        at(98)
+        local selection=combo("presetRoute",presetRoute,options,180)
+        if presetRoute~=selection then presetRoute,confirmation=selection,nil end
+        local private=presetRoute=="Tells"
+        if private then
+            ui.SameLine() text(dim,"Character")
+            ui.SameLine()
+            ui.SetNextItemWidth(235*scale)
+            local nextRecipient=ui.InputText("##presetRecipient",recipient,33)
+            if nextRecipient~=recipient then recipient,confirmation=nextRecipient,nil end
+        end
+        local invalid=private and (not recipient:match("^[A-Za-z]+$") or recipient:lower()==s.me:lower())
+        if confirmation then
+            ui.TextWrapped("Send "..preview.name.." to "..(private and recipient or "everyone in "..presetRoute).."?")
+            if button("Confirm send",148,"main",s.preview or invalid) then
+                p.sync("sendPreset",presetRoute,{name=preview.name,id=preview.id,recipient=recipient})
+                confirmation=nil
+            end
+            ui.SameLine()
+            if button("Cancel",90) then confirmation=nil end
+        else
+            if button("Review share",148,"main",s.preview or invalid) then confirmation=preview.id end
+            ui.SameLine()
+            text(invalid and gold or dim,private and "Enter another player's name for a private tell." or
+                "Everyone in this channel can read the preset.")
+        end
+        text(dim,"For tells or joined channels outside a raid, have recipients set your name in Sync > Inbox.")
+    end
+    local function receivePreset(p,s,item,scale)
+        text(blue,"PRESET FROM   "..item.sender)
+        ui.TextWrapped(item.name.."    /    "..item.route.."    /    Verify the sender before saving.")
+        details(item,scale)
+        text(dim,"Save a new copy in Setup. Your active plan and hotbuttons stay as they are.")
+        text(dim,"Save as")
+        at(98)
+        ui.SetNextItemWidth(349*scale)
+        copyName=ui.InputText("##presetCopy",copyName,33)
+        if button("Save copy",134,"main",s.preview or copyName=="") then
+            p.sync("importPreset",item.ticket,copyName)
+        end
+        ui.SameLine()
+        if button("Dismiss",102,nil,s.preview) then p.sync("dismissPreset",item.ticket) end
+        ui.SameLine() text(dim,"Neither action sends a reply.")
+    end
+
     local function lines(list)
         for _,d in ipairs(list) do
             text(blue,d.label)
@@ -105,8 +209,14 @@ return function(u)
     end
     local function inbox(p,s,v,scale)
         local item=v.offer
+        if item and v.presetOffer then
+            if button("Hotkey offer",148,not showPreset and "blue" or nil) then showPreset=false end
+            ui.SameLine()
+            if button("Preset offer",148,showPreset and "blue" or nil) then showPreset=true end
+        end
+        if v.presetOffer and (not item or showPreset) then return receivePreset(p,s,v.presetOffer,scale) end
         if not item then
-            text(blue,"RECEIVE HOTKEYS")
+            text(blue,"RECEIVE HOTKEYS AND PRESETS")
             text(dim,"Accept offers from your raid or group chat. To receive from someone else, enter their name.")
             text(dim,"A name restricts all offers to that coordinator until you clear it.")
             trust=trust or v.trusted
@@ -213,28 +323,36 @@ return function(u)
         end
         if feedback then text(gold,feedback) end
     end
-    return function(p,s,api,scale,requested)
+    return function(p,s,api,scale,requested,presetName)
         local v=p.sync("view")
         if not v then return end
         if plan~=s.revision then
             plan,review,saved,feedback,confirmation=s.revision,nil,nil,nil,nil
         end
         if not tab then shift(s.configured and "Distribute" or "Inbox") end
-        if requested then shift(requested) end
         if v.offer and seen~=v.offer.ticket then
-            seen,follow=v.offer.ticket,s.config.follow
+            seen,follow,showPreset=v.offer.ticket,s.config.follow,false
             shift("Inbox")
         elseif not v.offer then seen=nil end
-        if v.channel then p.sync("channel",joined(routes(api),v.channel)) end
-        for i,label in ipairs({"Distribute","Inbox","My set"}) do
+        if v.presetOffer and seenPreset~=v.presetOffer.ticket then
+            seenPreset,copyName,showPreset=v.presetOffer.ticket,v.presetOffer.name,true
+            shift("Inbox")
+        elseif not v.presetOffer then seenPreset=nil end
+        if requested then
+            shift(requested)
+            if requested=="Presets" then selected,names=presetName,nil end
+        end
+        if v.channel then p.sync("channel",listed(routes(api),v.channel)) end
+        for i,label in ipairs({"Distribute","Inbox","My set","Presets"}) do
             if i>1 then ui.SameLine() end
             if button(label,119,tab==label and "blue" or nil) then shift(label) end
         end
-        at(412)
-        text(dim,"HOTKEY SYNC    /    "..s.me)
+        at(530)
+        text(dim,"HOTKEYS & PRESETS")
         ui.Separator()
         if tab=="Distribute" then distribute(p,s,v,api,scale)
         elseif tab=="Inbox" then inbox(p,s,v,scale)
+        elseif tab=="Presets" then presets(p,s,v,api,scale)
         else mySet(p,s,v,api,scale) end
         return v.message
     end

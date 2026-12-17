@@ -1,15 +1,15 @@
 hailstone-addon 1
 name lifeline
 kind script
-version 0.3.0
+version 0.4.0
 min_client 0.7.3-beta
 author Fryguy
-description Manual heal chains, shared hotbuttons and optional Sentinel alerts for Modern.
+description Guided heal rotations, shared presets and manual hotbuttons for Modern.
 caps read,commands,target,actions,chat,events,ui
 required_tlos Me,Spawn,Target
 suggested_tlos Plugin,SentinelNotify
 wants sentinel 1.0.3
-notes https://github.com/fryguy503/hailstone-lifeline/releases/tag/v0.3.0
-package any 30442 a1b03d5b4bd3de21ffc065e756e3506dc511b39e30f5563fd7138ee3794dc633 https://github.com/fryguy503/hailstone-lifeline/releases/download/v0.3.0/lifeline-0.3.0.zip
+notes https://github.com/fryguy503/hailstone-lifeline/releases/tag/v0.4.0
+package any 40979 2dd1bc25c69ee353bda2a9a3333ebd2b5e711b6a9882c86296d392db108563df https://github.com/fryguy503/hailstone-lifeline/releases/download/v0.4.0/lifeline-0.4.0.zip
 key 43d4d53f6cac849672f159213291639dcb7d3f4a1a3c77f5f0fbca40b22596dd
-signature dcf5bf05623330e10e08019d236fa3491ad369e37828b7bcb1cc9fec09aa00c3149a339bd5c9d334dc2e1bcb535853eb9f91e1d7a348ca6751f7e7f44b14a608
+signature 1489649c22b863f2b5586f7fc91964c2d6f75388756bc1e8c18990ac1f84848bd40c6345ba7ec638e54186101b20c0deba291537186f7fe3a78108fd6c49cf0c

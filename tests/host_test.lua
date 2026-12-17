@@ -13,11 +13,11 @@ end
 local function clientFixture()
     local p = {name="Liora", in_zone=true, zone_id=3, spawn_id=17, target_id=20, cur_hp=90,
         cur_mana=3, max_mana=4, casting_spell_id=0, in_raid=true, in_group=false}
-    local f = {player=p, commands={}, events={}, ui={}, ms=1000, spell="Complete Heal",
+    local f = {player=p, world="Test", commands={}, events={}, ui={}, ms=1000, spell="Complete Heal",
         gem=4, beneficial=true, ready=true, id=42, targetType="PC", targetName="Thorne"}
     local client = {RAID_PRESENT=1}
     function client.player() return p end
-    function client.server() return {world="Test"} end
+    function client.server() return {world=f.world} end
     function client.spell(id)
         assert(id==123)
         return {cast_time=9999,recovery_time=2400,recast_time=3000}
@@ -69,15 +69,21 @@ local function clientFixture()
     function mq.doevents() end
     function mq.flushevents() end
     function mq.delay(ms) coroutine.yield(ms) end
+    local files = {}
     function mq.pickle(file, data)
         assert(not f.writeError, "Save refused")
         f.file, f.data = file, data
+        files[file] = data
     end
     local modules = {engine=engine, mq=mq, hailstone=client, presets=engine.presets,
-        sync=dofile("lifeline/sync.lua"), alerts=dofile("lifeline/alerts.lua")}
+        sync=dofile("lifeline/sync.lua"), alerts=dofile("lifeline/alerts.lua"), library=dofile("lifeline/library.lua")}
     local env = setmetatable({
         print=function() end,
-        dofile=function(file) assert(file == f.file) return f.data end,
+        dofile=function(file)
+            if f.readError then error("Syntax error in settings",0) end
+            if not files[file] then error("cannot open "..file,0) end
+            return files[file]
+        end,
         require=function(name) return assert(modules[name],name) end
     }, {__index=_G})
     modules.host = assert(loadfile("lifeline/host.lua","t",env))()
@@ -161,6 +167,53 @@ test("config isolation, permission failures and live roster fields", function()
     assert(state.roster.aldren.mana == -1 and state.roster.aldren.group == 3)
     assert(#state.gems == 1 and state.gems[1] == f.spell)
     assert(f.host.canSend("Raid") and not f.host.canSend("Group") and #f.commands == 0)
+end)
+
+test("named presets persist across script reloads without replacing plans or changing an active turn",function()
+    local f=clientFixture()
+    f.start()
+    local c=engine.defaults("Liora")
+    c.target,c.order="Thorne","Aldren, Liora"
+    assert(f.ui.act("save",c))
+    f.ui.act("run")
+    local active=f.ui.snapshot()
+    assert(active.mode=="Running" and active.libraryRevision==0)
+    c.target,c.groups="Wren","Mira on group 3"
+    assert(f.ui.library("create","Raid A",c).ok)
+    assert(f.file:find("/presets-",1,true) and f.data.presets["Raid A"].target=="Wren")
+    assert(f.host.load().target=="Thorne" and f.host.loadLibrary()["Raid A"].groups==c.groups)
+    local draft=f.ui.library("load","Raid A")
+    assert(draft.ok and draft.config.target=="Wren" and draft.revision==1)
+    local s=f.ui.snapshot()
+    assert(s.libraryRevision==1 and s.revision==active.revision and s.mode==active.mode)
+    assert(s.left==active.left and s.token==active.token and s.config.target=="Thorne")
+    f.start()
+    assert(f.ui.snapshot().config.target=="Thorne")
+    assert(f.ui.library("load","raid a").config.target=="Wren" and #f.commands==0)
+end)
+
+test("preset writes require the original character, world, zone and a successful atomic save",function()
+    local f=clientFixture()
+    f.start()
+    local c=engine.defaults("Liora")
+    c.target,c.order="Thorne","Liora, Aldren"
+    assert(f.ui.library("create","Sunday",c).ok)
+    f.world="Elsewhere"
+    assert(not f.ui.library("delete","Sunday").ok)
+    f.world,f.player.name="Test","Mira"
+    assert(not f.ui.library("delete","Sunday").ok)
+    f.player.name,f.player.in_zone="Liora",false
+    assert(not f.ui.library("delete","Sunday").ok)
+    f.player.in_zone,f.writeError=true,true
+    assert(not f.ui.library("delete","Sunday").ok)
+    assert(f.ui.snapshot().libraryRevision==1 and f.host.loadLibrary().Sunday)
+    assert(not f.ui.snapshot().configured and #f.commands==0)
+    f.data.world="Elsewhere"
+    assert(not f.host.loadLibrary())
+    f.data.world,f.data.character="Test","Mira"
+    assert(not f.host.loadLibrary())
+    f.data.character,f.readError="Liora",true
+    assert(not f.host.loadLibrary())
 end)
 
 test("real entry point only casts on a reviewed player command", function()

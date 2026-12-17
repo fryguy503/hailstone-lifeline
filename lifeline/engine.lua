@@ -233,7 +233,8 @@ function M.new(host, saved)
             config=e.config, revision=e.revision, message=e.message, events=e.events, configured=p ~= nil,
             mode=e.mode, left=e.left, status=e.status, covering=e.covering, roster=e.roster or {},
             gems=e.gems or {}, current=e.current or "", zone=e.zone, compact=e.config.compact,
-            presets=M.presets.names, inbox=e.inbox, openSync=e.openSync, openAlerts=e.openAlerts, lookup=lookup}
+            presets=M.presets.names, inbox=e.inbox, presetInbox=e.presetInbox,
+            openSync=e.openSync, openAlerts=e.openAlerts, lookup=lookup}
         if p then
             s.tank,s.targets,s.lane,s.warning=tank(),p.targets,p.lane,p.warning
             s.order,s.active,s.next,s.scheduled = p.order,active(),nextName(),scheduled()
@@ -243,6 +244,14 @@ function M.new(host, saved)
             s.turn,s.token,s.tag = same(e.me,s.active),tag(),p.tag
         end
         return s
+    end
+
+    -- Use the same lane selection, target rules and rounded offsets for a draft as for play.
+    function e.schedule(c)
+        local plan,why=M.parse(c,e.me)
+        if not plan then return {error=why} end
+        return {gap=plan.gaps[1],cycle=plan.cycle,count=#plan.order,lane=plan.lane,
+            order=plan.order,offsets=plan.offsets,targets=plan.targets,warning=plan.warning}
     end
 
     function e.draft(kind)

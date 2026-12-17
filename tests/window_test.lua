@@ -8,34 +8,40 @@ local host = {me="Liora", now=function() return ms end, save=function() return t
     cast=function() casts=casts+1 return true end, send=function() calls=calls+1 end}
 local state = engine.new(host)
 state.preset = engine.presets.apply
-function state.schedule(c)
-    local p,why=engine.parse(c,host.me)
-    if not p then return {error=why} end
-    return {gap=p.gaps[1],cycle=p.cycle,count=#p.order}
+function host.loadLibrary() return {} end
+function host.saveLibrary(settings) host.presets=settings return true end
+local library=dofile("lifeline/library.lua")(engine,host)
+state.library=library.action
+local snapshot=state.snapshot
+state.snapshot=function()
+    local s=snapshot()
+    s.libraryRevision=library.revision
+    return s
 end
 local connect=dofile("lifeline/sync.lua")
-local sync=connect(engine,host,state)
+local sync=connect(engine,host,state,library)
 state.sync=sync.action
 local function noop() end
 local function enum() return setmetatable({}, {__index=function() return 1 end}) end
 local function ok() return true,true end
 local function zero() return 0,0 end
 local window, click, slots, pickup = nil,nil,{},nil
+local inputs={["##target"]="Thorne",["##order"]="Liora, Aldren",["##backup"]="Brom"}
 local ui = {
-    Col=enum(), Cond=enum(), StyleVar=enum(), WindowFlags=enum(),
+    Col=enum(), Cond=enum(), StyleVar=enum(), WindowFlags=enum(), ButtonFlags=enum(),
     GetIO=function() return {uiScale=1,width=1280,height=720} end,
     Begin=ok, BeginChild=ok, BeginCombo=function() return false end,
     GetCursorScreenPos=zero, CalcTextSize=zero, GetContentRegionAvail=function() return 360,280 end,
     Checkbox=function(_,v) return v,false end, IsItemHovered=function() return false end,
-    InputText=function(id,v)
-        return ({["##target"]="Thorne",["##order"]="Liora, Aldren",["##backup"]="Brom"})[id] or v
-    end,
+    InputText=function(id,v) return inputs[id] or v end,
     Button=function(label)
         if label == click then click=nil return true end
         return false
     end,
     window=function(name,fn) assert(name=="Lifeline") window=fn end
 }
+ui.IsItemFocused=ui.IsItemHovered
+ui.InvisibleButton=ui.Button
 for name in ("SetNextWindowSize SetNextWindowSizeConstraints SetNextWindowPos PushStyleColor PopStyleColor " ..
     "PushStyleVar PopStyleVar PushFont PopFont End EndChild EndCombo Separator Text TextWrapped TextColored " ..
     "BeginDisabled EndDisabled SameLine SetNextItemWidth BeginGroup EndGroup DrawRectFilled DrawText Dummy " ..
@@ -59,6 +65,13 @@ local function draw(button)
     assert(not click, "Missing UI control "..tostring(click))
 end
 draw()
+draw("Next   /   Team & spell")
+draw("Next   /   Timing & calls")
+draw("Next   /   Review")
+inputs={["##saveName"]="Friday raid"}
+draw("Save preset")
+assert(host.presets["Friday raid"].target=="Thorne" and not state.snapshot().configured)
+inputs={}
 draw("Save plan")
 assert(state.snapshot().configured)
 draw("Assignments")
@@ -138,3 +151,69 @@ draw("Use Sentinel when available")
 draw("Save alerts")
 assert(not host.settings.enabled)
 print("Modern opt-in, category selection, preview and opt-out passed")
+
+-- A preset can be changed and shared during a rotation without resetting the healer or the clock.
+state.act("run")
+local before=state.snapshot()
+draw("Setup")
+draw("My presets  (1)")
+draw("Edit preset")
+draw("Down")
+inputs={["##target"]="Avra"}
+draw("3   Timing & calls")
+draw("2   Team & spell")
+inputs={}
+draw("4   Review")
+draw("Update preset")
+assert(host.presets["Friday raid"].target=="Thorne")
+draw("Confirm update")
+assert(host.presets["Friday raid"].target=="Avra" and host.presets["Friday raid"].order=="Aldren, Liora")
+inputs={["##saveName"]="Winter raid"}
+draw("Save a copy")
+inputs={}
+draw("My presets  (2)")
+inputs={["##rename"]="Summer raid"}
+draw("Rename")
+assert(host.presets["Summer raid"] and not host.presets["Winter raid"])
+inputs={}
+draw("Delete")
+draw("Cancel")
+assert(host.presets["Summer raid"])
+draw("Delete")
+draw("Confirm delete")
+assert(not host.presets["Summer raid"] and host.presets["Friday raid"])
+draw("Share preset")
+inputs={["##presetRecipient"]="Nysera"}
+draw("Review share")
+assert(state.sync("view").queued==0)
+draw("Confirm send")
+assert(state.sync("view").queued>0 and calls==5)
+draw("Stop sharing")
+inputs={}
+draw("Setup")
+draw("1   Style")
+draw("On demand")
+draw("##style_Group heal")
+draw("2   Team & spell")
+inputs={["##spell"]="Healing Wave"}
+draw()
+inputs={["##saveName"]="Group night"}
+draw("4   Review")
+draw("Save preset")
+assert(host.presets["Group night"].style=="Group heal" and host.presets["Group night"].spell=="Healing Wave")
+inputs={}
+draw("1   Style")
+draw("Take turns")
+draw("##style_No downtime CCH")
+draw("3   Timing & calls")
+inputs={["##buffer"]="1"}
+draw()
+inputs={["##saveName"]="Delay test"}
+draw("4   Review")
+draw("Save a copy")
+local delay=state.schedule(host.presets["Delay test"])
+assert(delay.cycle==13.5 and delay.offsets[2]==6.75)
+local after=state.snapshot()
+assert(before.revision==after.revision and before.mode=="Running" and after.mode==before.mode)
+assert(before.active==after.active and before.left==after.left and after.config.target=="Vera" and casts==1 and calls==5)
+print("Modern preset editing, reorder, rename, copy, delete, sharing and live draft isolation passed")

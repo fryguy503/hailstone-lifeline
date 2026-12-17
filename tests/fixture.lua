@@ -33,13 +33,16 @@ return function(mode)
         return {status="ready",prefs={enabled=true,turn=true,timing=true,support=true,sync=true,style="chime"}}
     end
     e.preset=engine.presets.apply
-    e.schedule=function(c)
-        local p=assert(engine.parse(c,host.me))
-        return {gap=p.gaps[1],cycle=p.cycle,count=#p.order}
+    host.loadLibrary=function()
+        return {["Citadel raid"]=engine.presets.apply(e.config,"No downtime CCH"),
+            ["Training run"]=engine.presets.apply(e.config,"Even CCH")}
     end
+    host.saveLibrary=forbidden
+    local library=dofile("lib/library.lua")(engine,host)
+    e.library=library.action
     if mode=="sync" or mode=="review" then
         local connect=dofile("lib/sync.lua")
-        local sync=connect(engine,host,e)
+        local sync=connect(engine,host,e,library)
         e.sync=sync.action
         local leader=sync
         if mode=="review" then
@@ -75,7 +78,9 @@ return function(mode)
         local s=snapshot()
         if mode=="hotkeys" then s.initialTab="Hotbuttons" end
         if mode=="alerts" then s.initialTab="Alerts" end
-        if mode=="setup" or mode=="continuous" then s.initialTab="Setup" end
+        s.libraryRevision=library.revision
+        s.initialStep=({setup=1,team=2,continuous=3,plan=4,presets=5})[mode]
+        if s.initialStep then s.initialTab="Setup" end
         if mode=="sync" or mode=="review" then s.initialTab="Sync" end
         return s
     end

@@ -521,3 +521,107 @@ test("Sentinel flags a new incoming plan and alerts the lead only after every pe
   chain.distribute("Tells");
   assert.equal(chain.notice, null);
 });
+
+test("personal libraries support edits, rename, copies and deletion without applying", () => {
+  const {chain} = rehearsal();
+  const data = new Map();
+  const store = {getItem: k => data.get(k), setItem: (k, v) => data.set(k, v)};
+  const book = new Lifeline.PresetBook(chain, store);
+  const draft = {plan: {...chain.plan, style: "continuous", cast: 10, recovery: 2.5, recast: 0, buffer: 0},
+    order: [...chain.order], backup: "Brom"};
+  assert.equal(book.save("Liora", "Friday", draft), "");
+  assert.match(book.save("Liora", "FRIDAY", draft), /already exists/);
+  assert.equal(book.save("Liora", "Friday 2", draft), "");
+  draft.plan.cast = 12;
+  draft.order.reverse();
+  assert.equal(book.save("Liora", "Weekend", draft, "Friday"), "");
+  const [weekend, copy] = new Lifeline.PresetBook(chain, store).list("Liora");
+  assert.equal(weekend.name, "Weekend");
+  assert.equal(weekend.plan.interval, 2.9);
+  assert.equal(copy.plan.interval, 2.5);
+  assert.equal(copy.order[0], "Liora");
+  assert.equal(weekend.order[0], "Mira");
+  assert.deepEqual(book.list("Mira"), []);
+  assert.equal(book.remove("Liora", "Weekend"), "");
+  assert.equal(book.list("Liora").length, 1);
+  assert.equal(chain.plan.style, "cch");
+  assert.equal(chain.revision, 1);
+  chain.run();
+  assert.equal(chain.applyDraft(weekend), false);
+  chain.reset();
+  assert.equal(chain.applyDraft(weekend), true);
+  assert.equal(chain.revision, 2);
+  assert.equal(chain.active, "Mira");
+  assert.equal(chain.idle, true);
+  assert.equal(chain.cycle, 14.5);
+});
+
+test("a shared preset carries typed fields, requires review and cannot replace a saved name", () => {
+  const {chain} = rehearsal();
+  const book = new Lifeline.PresetBook(chain);
+  const draft = {plan: {...chain.plan, channel: "Joined channel", channelName: "Heals", channelNumber: 5,
+    compact: true, follow: true, notes: "private", command: "/cast 1"}, order: chain.order,
+    backup: "Brom", bar: [3], socials: [4]};
+  assert.equal(book.save("Liora", "Plan 1", draft), "");
+  assert.deepEqual(book.send("Liora", "Plan 1", "Tells", "Elowen"), ["Elowen"]);
+  assert.deepEqual(book.list("Elowen"), []);
+  const first = book.inbox.get("Elowen");
+  assert.deepEqual(Object.keys(first).sort(), ["backup", "name", "order", "plan", "sender", "via"]);
+  assert.deepEqual(first.plan, {style: "cch", channel: "Joined channel", channelName: "Heals",
+    target: "Thorne", interval: 3, spell: "Complete Heal"});
+  chain.setStatus("Brom", "Offline");
+  const sent = book.send("Liora", "Plan 1", "Raid");
+  assert.equal(sent.length, 6);
+  assert.ok(!sent.includes("Brom"));
+  assert.match(book.receive("Elowen", first, "Plan 1", 1), /changed/);
+  const offer = book.inbox.get("Elowen");
+  assert.ok(book.receive("Elowen", offer, "Plan 1", 11));
+  assert.equal(book.receive("Elowen", offer, "Plan 1", 2), "");
+  assert.equal(book.list("Elowen")[0].plan.channelNumber, 2);
+  assert.equal(book.list("Liora")[0].plan.channelNumber, 5);
+  book.send("Liora", "Plan 1", "Channel 6");
+  assert.match(book.receive("Elowen", book.inbox.get("Elowen"), "Plan 1", 3), /already exists/);
+  assert.equal(chain.syncStatus("Mira"), "Not sent");
+  assert.equal(chain.revision, 1);
+  assert.ok(chain.people.every(person => person.socials.every(slot => slot === null)));
+});
+
+test("saved choices reject invalid values, malformed storage and failed writes", () => {
+  const {chain} = rehearsal();
+  const draft = {plan: chain.plan, order: chain.order, backup: "Brom"};
+  const data = [{...draft, name: "Good"}, {...draft, name: "good"}, {...draft, name: "/bad"},
+    {...draft, name: "Invalid", plan: {...chain.plan, spell: "unknown"}}];
+  const book = new Lifeline.PresetBook(chain, {getItem: () => JSON.stringify(data), setItem: () => {throw Error();}});
+  assert.deepEqual(book.list("Liora").map(item => item.name), ["Good"]);
+  assert.match(book.remove("Liora", "Good"), /unavailable/);
+  assert.equal(book.list("Liora").length, 1);
+  const memory = new Lifeline.PresetBook(chain);
+  for (const name of ["", "-bad", "abc!", "a".repeat(33), "<script>"]) assert.ok(memory.save("Liora", name, draft));
+  for (const plan of [{style: "__proto__"}, {target: "Bad"}, {interval: 0}, {style: "stagger", gaps: [1]},
+    {channel: "Joined channel", channelNumber: 1, channelName: "Raid:password"}])
+    assert.ok(memory.save("Liora", "Invalid", {...draft, plan: {...draft.plan, ...plan}}));
+  for (const order of [["Liora"], ["Aldren", "Brom"], ["Liora", "Liora"], ["Liora", "Unknown"]])
+    assert.ok(memory.save("Liora", "Invalid", {...draft, order}));
+  assert.deepEqual(memory.list("Liora"), []);
+  for (let i = 0; i < 24; ++i) assert.equal(memory.save("Liora", "Setup " + i, draft), "");
+  assert.match(memory.save("Liora", "Too many", draft), /full/);
+  assert.equal(memory.save("Liora", "Raid's 2nd-team.v2_1", draft, "Setup 0"), "");
+});
+
+test("every healing style survives a save and load, including rotation and backup edits", () => {
+  const {chain} = rehearsal();
+  const library = new Lifeline.PresetBook(chain);
+  const order = ["Brom", "Liora", "Mira", "Aldren"];
+  for (const [style, option] of Object.entries(Lifeline.styles)) {
+    const plan = {...chain.plan, target: "Thorne", style, spell: option.spell, second: "Kael", interval: 3,
+      cast: 10, recovery: 2.5, recast: 0, buffer: 0, gaps: [2, 3, 4, 3]};
+    assert.equal(library.save("Liora", style, {plan, order, backup: "Caelis"}), "");
+    assert.equal(chain.applyDraft(library.list("Liora").at(-1)), true);
+    assert.equal(chain.plan.style, style);
+    assert.deepEqual(chain.order, order);
+    assert.equal(chain.backup.name, "Caelis");
+    assert.equal(chain.member("Nysera").role, "Group");
+    assert.equal(chain.mode, "idle");
+    assert.equal(chain.events.some(e => e.text.includes("/cast")), false);
+  }
+});

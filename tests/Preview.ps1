@@ -4,8 +4,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $ClientDir,
-    [ValidateSet('full', 'compact', 'hotkeys', 'setup', 'spot', 'sync', 'review', 'continuous', 'alerts')][string] $Mode = 'full',
-    [string] $GameDir,
+    [ValidateSet('full', 'compact', 'hotkeys', 'setup', 'team', 'plan', 'presets', 'spot', 'sync', 'review', 'continuous', 'alerts')][string] $Mode = 'full',
+    [Parameter(Mandatory)][string] $GameDir,
     [ValidatePattern('^[a-zA-Z0-9_]+$')][string] $Zone = 'qeytoqrg'
 )
 $ErrorActionPreference = 'Stop'
@@ -20,15 +20,11 @@ $client = (Get-Item -LiteralPath $ClientDir).FullName
 $shot = "lifeline-$Mode.png"
 $arguments = @('--ui-demo', 'client-chat', '--window-size', '1440x900',
                '--ui-scale', '1', '--no-audio', '--frames', '12', '--screenshot', $shot)
-# Override only in the child. With no GameDir even a configured machine uses
-# the plain viewer background. The optional zone's assets are read-only.
-$environment = @{ HAILSTONE_DATA_DIR = $stage; EQ_GAME_DIR = $null }
-if ($GameDir) {
-    $environment.EQ_GAME_DIR = (Get-Item -LiteralPath $GameDir).FullName
-    $arguments += @('--zone', $Zone)
-    if ($Zone -eq 'qeytoqrg') {
-        $arguments += @('--time', '8', '--pos', '0', '0', '300', '--stand', '--look', '35', '-8', '--lighting', 'modern')
-    }
+# The viewer requires an asset directory even in demo mode. Only the child reads it.
+$environment = @{ HAILSTONE_DATA_DIR = $stage; EQ_GAME_DIR = (Get-Item -LiteralPath $GameDir).FullName }
+$arguments += @('--zone', $Zone)
+if ($Zone -eq 'qeytoqrg') {
+    $arguments += @('--time', '8', '--pos', '0', '0', '300', '--stand', '--look', '35', '-8', '--lighting', 'modern')
 }
 
 # Copy only runtime files. A fresh directory also prevents stale screenshots
@@ -46,6 +42,7 @@ foreach ($file in 'hailstone.exe', 'SDL3.dll', 'zlib1.dll',
 Get-ChildItem -LiteralPath (Join-Path $client 'shaders') -File -Filter '*.spv' |
     Copy-Item -Destination (Join-Path $stage 'shaders')
 foreach ($file in 'lifeline/ui/modern/lib/view.lua', 'lifeline/ui/modern/lib/social.lua', 'lifeline/ui/modern/lib/sharing.lua',
+                  'lifeline/ui/modern/lib/setup.lua', 'lifeline/library.lua',
                   'lifeline/engine.lua', 'lifeline/presets.lua', 'lifeline/sync.lua', 'tests/fixture.lua') {
     Copy-Item -LiteralPath (Join-Path $root $file) -Destination $lib
 }
