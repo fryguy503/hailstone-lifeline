@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.5.1 (unreleased)
+## 0.5.1
+
+Hidden UCS and live raid adjustments require working UCS and a Hailstone build with [per-add-on channels](https://github.com/projecthailstone/hailstone-client/pull/472). On clients without that API, use tells, group, raid or a joined channel for sharing. Every cast requires a player press.
 
 - Compact view shows **Swap to target** and **Delay** below the healing controls when you have permission. Review and confirm each change without leaving the countdown.
 - New raid rotations use quiet UCS for sharing and readable `/rsay` calls by default. Choose a visible joined channel for handoffs or review an optional swap or delay announcement before sending.
