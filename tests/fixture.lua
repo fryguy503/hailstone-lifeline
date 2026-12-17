@@ -8,18 +8,17 @@ return function(mode)
     local function fake(who)
         return {me=who,preview=true,now=function() return time end,epoch=function() return 1234567890 end,
             present=function() return true end,canSend=function() return true end,
-            save=forbidden,cast=forbidden,send=function(line)
-                assert(line:find("[LL SY1]",1,true))
-                sent[#sent+1]=line:match("(%[LL .+)$")
-                return true
-            end}
+            save=forbidden,cast=forbidden,send=forbidden,
+            ucsStatus=function() return "ready" end,
+            sendUcs=function(line) sent[#sent+1]=line return true end}
     end
     local host=fake(mode=="review" and "Nysera" or "Liora")
-    local continuous=mode=="sync" or mode=="review" or mode=="continuous" or mode=="compact" or mode=="full"
+    local controls=({tank="Tank",delay="Delay",permissions="Permissions"})[mode]
+    local continuous=controls or mode=="sync" or mode=="review" or mode=="continuous" or mode=="compact" or mode=="full"
     local e = engine.new(host, {
         style="Timed CCH",target="Thorne",spell="Complete Heal",order="Liora, Aldren, Nysera, Caelis, Mira",
         preset=continuous and "No downtime CCH" or "Even CCH",
-        interval=3,channel=continuous and "@HealTeam" or "Raid",backup="Brom",groups="Elowen   /   Group 3",other="Torvik   /   Cures & spot heals",
+        interval=3,channel=mode=="review" and "@HealTeam" or "Raid",backup="Brom",groups="Elowen   /   Group 3",other="Torvik   /   Cures & spot heals",
         compact=mode=="compact",follow=true
     })
     e.roster={}
@@ -40,9 +39,20 @@ return function(mode)
     host.saveLibrary=forbidden
     local library=dofile("lib/library.lua")(engine,host)
     e.library=library.action
-    if mode=="sync" or mode=="review" then
+    if controls or mode=="full" or mode=="compact" or mode=="sync" or mode=="review" then
+        for _,who in ipairs({"Thorne","Vera","Marek"}) do
+            e.roster[who:lower()]={name=who,present=true,mana=-1}
+        end
+        e.current="Vera"
+        host.ucsEnabled,host.ucsCustom,host.ucsMode=true,true,"Auto raid"
+        host.ucsLeader,host.ucsAudience,host.ucsScope="liora","LLRaid"..engine.tag("liora"),"offline"
+        host.ucsStatus=function() return "ready" end
+        host.raidMember=function(name) return (e.roster[name:lower()] or {}).name end
+        host.raidTank=host.raidMember
+        host.raidLeader=function() return host.ucsLeader end
+        host.raidDead=function() return false end
         local connect=dofile("lib/sync.lua")
-        local sync=connect(engine,host,e,library)
+        local sync=connect(engine,host,e,library,dofile("lib/control.lua"))
         e.sync=sync.action
         local leader=sync
         if mode=="review" then
@@ -51,14 +61,22 @@ return function(mode)
             leader=connect(engine,other,engine.new(other,plan))
         end
         local v=leader.action("view")
-        assert(leader.action("send","Tells",v.id))
+        assert(leader.action("send","Hidden UCS",v.id))
         for _=1,leader.action("view").queued do leader.pulse() time=time+1500 end
         if mode=="review" then
-            for _,body in ipairs(sent) do sync.receive("Liora","Tells",body) end
+            for _,body in ipairs(sent) do sync.receive("Liora","Hidden UCS",body) end
             assert(e.sync("view").offer)
         else
             for who,status in pairs({Aldren="Ready",Nysera="Accepted",Mira="Declined",Brom="Ready"}) do
-                sync.receive(who,"Tells","[LL SY1] A Liora 1234567890 "..v.id.." "..status)
+                sync.receive(who,"Hidden UCS","SY1 A Liora 1234567890 "..v.id.." "..status)
+            end
+        end
+        if controls then
+            assert(e.sync("permissions",e.sync("live").token,{access="Delegates",delegates="Mira, Aldren",
+                allowTank=true,allowDelay=true,failover=true}))
+            if mode=="tank" or mode=="delay" then
+                assert(e.sync("adjust",e.sync("live").token,{field="target",value="Marek"}))
+                assert(e.sync("adjust",e.sync("live").token,{field="delay",value=2.8}))
             end
         end
     end
@@ -78,6 +96,7 @@ return function(mode)
         local s=snapshot()
         if mode=="hotkeys" then s.initialTab="Hotbuttons" end
         if mode=="alerts" then s.initialTab="Alerts" end
+        if controls then s.initialTab,s.initialLive="Live",controls end
         s.libraryRevision=library.revision
         s.initialStep=({setup=1,team=2,continuous=3,plan=4,presets=5})[mode]
         if s.initialStep then s.initialTab="Setup" end

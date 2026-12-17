@@ -2,6 +2,9 @@
 
 ## 0.5.1 (unreleased)
 
+- New raid rotations use quiet UCS for sharing and readable `/rsay` calls by default. Choose a visible joined channel for handoffs or review an optional swap or delay announcement before sending.
+- Open **Live** from either view to change tanks or adjust upcoming gaps without resetting the current countdown. Saved plans and command buttons stay intact. Following live edits and joining as an observer are player choices.
+- Coordinators can grant tank and timing permissions independently, name up to three delegates or let the raid edit. Optional failover covers confirmed death, a link-dead flag or 15 seconds without contact during zoning or a disconnect.
 - New characters on supported clients use Auto raid for quiet UCS membership. Join the raid leader’s channel automatically and leave it when the team disbands. Previous opt-outs and shared-channel choices are preserved.
 - Choose Auto raid, Named or Joined only in Sync → UCS channel. Generate a team name or enter one yourself. No automatic invite is sent.
 - Changing the audience clears old UCS offers and replies and stops hidden rotations. Review hidden-call buttons after upgrading or switching rooms. Regular chat buttons stay usable.

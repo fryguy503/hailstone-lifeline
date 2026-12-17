@@ -36,7 +36,7 @@ end
 function M.defaults(player)
     return {style=M.styles[1], interval=3, spell="Complete Heal", target="", order=player,
         preset="Even CCH", second="", lane=1, cast=10, recovery=2.5, recast=0, buffer=0,
-        backup="", groups="", other="", gaps="", channel="Raid", follow=false, compact=false}
+        backup="", groups="", other="", gaps="", channel="Raid", follow=true, compact=false}
 end
 
 function M.joined(channel)
@@ -97,10 +97,38 @@ function M.parse(input,me)
     return plan
 end
 
+-- A temporary adjustment never rewrites the saved plan or its player-authored buttons.
+-- Shift every gap by the same number of milliseconds so paired lanes, uneven spacing
+-- and the fractional boundaries of continuous chains keep their relative timing.
+function M.adjusted(base,target,second,delay)
+    if not base or not base.chain or not name(target) or (base.c.second~="" and
+        (not name(second) or same(second,target))) or (base.c.second=="" and second~="") then
+        return nil,"Choose distinct raid tanks."
+    end
+    if not math.tointeger(delay) or delay<500 or delay>60000 then return nil,"Use 0.5 to 60 seconds." end
+    local delta=delay-ms(base.gaps[1])
+    if not base.timed and delta~=0 then return nil,"A relay has no timer." end
+    local plan={targets={},gaps={},offsets={}}
+    for k,v in pairs(base) do if not plan[k] then plan[k]=v end end
+    local elapsed=0
+    for i,gap in ipairs(base.gaps) do
+        local span=ms(gap)+delta
+        if span<500 or span>60000 then return nil,"Every adjusted gap must stay within 0.5 to 60 seconds." end
+        plan.targets[i]=second~="" and i%2==0 and second or target
+        plan.gaps[i],plan.offsets[i]=span/1000,elapsed/1000
+        elapsed=elapsed+span
+    end
+    plan.cycle=elapsed/1000
+    if delta~=0 and base.c.preset=="No downtime CCH" then
+        plan.warning="Live timing overrides the calculated no-downtime cycle."
+    end
+    return plan
+end
+
 function M.new(host, saved)
     local e = {visible=true, status={}, events={}, mode="Stopped", index=1, covering=false,
         me=host.me, preview=host.preview or false, revision=0}
-    local p
+    local p,base
     local function note(message)
         e.message = message
         table.insert(e.events,1,message)
@@ -115,12 +143,30 @@ function M.new(host, saved)
         e.duration = e.left
     end
     local function apply(plan)
-        p = plan
+        p,base = plan,plan
         e.config = p.c
         e.status = {}
         e.revision = e.revision + 1
         reset()
     end
+    function e.applyLive(target,second,delay)
+        local adjusted,why=M.adjusted(base,target,second,delay)
+        if not adjusted then return false,why end
+        p=adjusted
+        if e.mode=="Stopped" then
+            e.left=ms(p.gaps[(e.index-2)%#p.order+1])
+            e.duration=e.left
+        end
+        return true
+    end
+    function e.clearLive()
+        if p and p~=base then
+            local changed=p.cycle~=base.cycle or p.targets[1]~=base.targets[1] or p.targets[2]~=base.targets[2]
+            p=base
+            if changed then reset() note("Live changes ended. Saved plan restored. Review before restarting.") end
+        end
+    end
+    e.note=note
     local initial = M.parse(saved,host.me)
     if initial then
         apply(initial)
@@ -203,9 +249,9 @@ function M.new(host, saved)
         end
         return prefix.." "..callText(kind,index)
     end
-    local function matchCall(body,sender,kind,index)
+    local function matchCall(body,sender,kind,index,mirror)
         local expected=callText(kind,index)
-        if p.c.channel==M.hidden then
+        if p.c.channel==M.hidden or mirror then
             if same(body,"C1 "..p.tag.." "..expected) then return expected end
             return
         end
@@ -215,16 +261,25 @@ function M.new(host, saved)
     end
 
     -- Incoming chat is advisory only. Match the expected sender, channel and entire current turn.
-    function e.receive(sender, channel, body)
+    function e.receive(sender, channel, body, mirror)
         if not name(sender) or type(body)~="string" or type(channel)~="string" then return end
-        if not p or not p.chain or not p.c.follow or not same(channel,p.c.channel) or channel == "Silent"
+        if not p or not p.chain or not p.c.follow or channel=="Silent"
+            or (mirror and not (p.c.channel=="Raid" or M.joined(p.c.channel)))
+            or (not mirror and not same(channel,p.c.channel))
             or e.mode == "Stopped" or e.mode == "Paused" or same(sender,e.me) then return end
         -- Only a named member of this lane or its backup can signal an emergency.
         if e.alert and body:lower():find("extra heals needed on ",1,true) then
             local slot
             for i,who in ipairs(p.order) do if same(who,sender) then slot=i break end end
             if slot or same(sender,p.c.backup) then
-                if matchCall(body,sender,"sos",slot) then e.alert("sos",tank(slot)) end
+                if matchCall(body,sender,"sos",slot,mirror) then
+                    local key=sender:lower().."|"..tank(slot)
+                    local now=host.now()
+                    if e.lastSos~=key or now-e.lastSosTime>=900 then
+                        e.lastSos,e.lastSosTime=key,now
+                        e.alert("sos",tank(slot))
+                    end
+                end
             end
             return
         end
@@ -240,7 +295,7 @@ function M.new(host, saved)
                 or not same(nextName(index),e.me) then return end
         elseif not same(sender,active()) then return end
         for _, kind in ipairs({"heal","skip"}) do
-            local expected=matchCall(body,sender,kind,index)
+            local expected=matchCall(body,sender,kind,index,mirror)
             if expected then
                 local key=sender:lower().."|"..expected
                 local now=host.now()
@@ -266,6 +321,7 @@ function M.new(host, saved)
             mode=e.mode, left=e.left, status=e.status, covering=e.covering, roster=e.roster or {},
             gems=e.gems or {}, current=e.current or "", zone=e.zone, compact=e.config.compact,
             presets=M.presets.names, inbox=e.inbox, presetInbox=e.presetInbox,
+            liveActive=e.liveActive,liveObserver=e.liveObserver,liveInvite=e.liveInvite,
             openSync=e.openSync, openAlerts=e.openAlerts, lookup=lookup}
         if p then
             s.tank,s.targets,s.lane,s.warning=tank(),p.targets,p.lane,p.warning
@@ -332,6 +388,7 @@ function M.new(host, saved)
             local ok, why = host.cast(p.c.spell,p.aim,tank())
             if not ok then return note(why) end
         end
+        local missedMirror=false
         if hidden then
             -- Keep the turn tag off the chat path. A refused send must never retry the cast.
             if not host.sendUcs("C1 "..p.tag.." "..callText(kind,mySlot())) then
@@ -346,10 +403,15 @@ function M.new(host, saved)
             if line and (line:sub(1,1)~="/" or host.send(line) == false) then
                 return note("Channel unavailable. Check chat and mark the turn manually.")
             end
+            if p.chain and e.mirror and (p.c.channel=="Raid" or M.joined(p.c.channel)) then
+                local index=kind=="sos" and mySlot() or e.index
+                missedMirror=e.mirror("C1 "..p.tag.." "..callText(kind,index))==false
+            end
         end
         note(kind == "sos" and "Emergency call requested." or kind == "skip" and "Turn skipped." or
             p.relay and "Next call requested." or "Cast requested for " .. p.c.spell .. ".")
         if kind ~= "sos" then advance() end
+        if missedMirror then note("Visible call requested. Quiet copy failed. Check the next turn.") end
     end
 
     function e.act(action, value, extra)
@@ -366,6 +428,7 @@ function M.new(host, saved)
             local plan, why = M.parse(value,e.me)
             if not plan then note(why) return false end
             if not host.save(plan.c) then note("Save failed. Previous plan kept.") return false end
+            if e.planChanged then e.planChanged() end
             apply(plan)
             note("Plan saved. Rotation reset.")
             return true

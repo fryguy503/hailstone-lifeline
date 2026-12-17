@@ -10,6 +10,219 @@ function rehearsal() {
   return { chain, advance: delta => { ms += delta; } };
 }
 
+test("live swaps keep the saved plan, reviewed slots, turn and current timer intact", () => {
+  const { chain, advance } = rehearsal();
+  const plan = chain.signature;
+  const item = chain.draft("Liora", "heal");
+  assert.ok(chain.save(item, 3));
+  assert.ok(chain.place("Liora", 3, 0));
+  assert.ok(chain.distribute("Hidden UCS"));
+  assert.ok(chain.respond("Aldren", 1, "Accepted"));
+  assert.ok(chain.respond("Nysera", 1, "Accepted", undefined, "Nysera", undefined, false));
+  chain.run();
+  advance(750);
+  const change = chain.reviewLive("Liora", "tank", {slot: "target", name: "Kael"});
+  const delay = chain.reviewLive("Liora", "delay", 2.4);
+  assert.equal(chain.target, "Thorne");
+  assert.equal(chain.applyLive(change), "");
+  assert.match(chain.applyLive(delay), /Stale/);
+  assert.equal(chain.applyLive(chain.reviewLive("Liora", "delay", 2.4)), "");
+  assert.equal(chain.targetFor("Aldren"), "Kael");
+  assert.equal(chain.targetFor("Nysera"), "Thorne");
+  assert.equal(chain.gap("Aldren"), 2.4);
+  assert.equal(chain.gap("Nysera"), 3);
+  assert.equal(chain.signature, plan);
+  assert.equal(chain.revision, 1);
+  assert.equal(chain.active, "Liora");
+  assert.equal(chain.remaining, 2250);
+  assert.ok(chain.events.every(e => !e.text.includes("/cast")));
+  assert.ok(chain.valid(item));
+  assert.equal(chain.member("Liora").bar[0], 3);
+  assert.equal(chain.press(item), "");
+  assert.match(chain.events[0].text, /\/rsay Healing Kael - Aldren next in 2.4s/);
+  assert.match(chain.events[2].text, /target pc =Kael/);
+  assert.match(item.lines[0], /Thorne/);
+  assert.equal(chain.active, "Aldren");
+  assert.equal(chain.remaining, 2400);
+  assert.ok(chain.followLive("Aldren", false));
+  assert.equal(chain.target, "Thorne");
+  assert.ok(chain.followLive("Aldren", true));
+  assert.equal(chain.target, "Kael");
+  assert.equal(chain.applyLive(chain.reviewLive("Liora", "end")), "");
+  assert.equal(chain.target, "Thorne");
+  assert.equal(chain.remaining, 2400);
+  assert.ok(chain.valid(item));
+});
+
+test("only successful explicit live confirmations can announce a visible tank or delay change", () => {
+  const { chain, advance } = rehearsal();
+  chain.distribute("Hidden UCS");
+  const notices = () => chain.events.map(e => e.text).filter(text => text.startsWith("/rsay") || text.startsWith("@"));
+  const swap = chain.reviewLive("Liora", "tank", {slot: "target", name: "Kael"});
+  assert.equal(swap.notice, "/rsay Tank swap  Thorne to Kael");
+  assert.deepEqual(notices(), []);
+  chain.setHealth("Kael", "Confirmed dead");
+  assert.match(chain.applyLive(swap, true), /living/);
+  assert.deepEqual(notices(), []);
+  chain.setHealth("Kael", "Alive");
+  assert.equal(chain.applyLive(swap, true), "");
+  assert.match(chain.applyLive(swap, true), /Stale/);
+  assert.equal(chain.applyLive(chain.reviewLive("Liora", "delay", 2.5), false), "");
+  assert.deepEqual(notices(), [swap.notice]);
+  const delay = chain.reviewLive("Liora", "delay", 2.8);
+  assert.equal(delay.notice, "/rsay First gap on Kael  2.5s to 2.8s");
+  assert.ok(chain.applyLive({...delay, notice: "/rsay edited"}, true));
+  assert.equal(chain.applyLive(delay, true), "");
+  assert.equal(chain.applyLive(chain.reviewLive("Liora", "permissions", {...chain.live.rules, fallback: true}), true), "");
+  chain.setHealth("Liora", "Disconnected");
+  chain.run();
+  advance(16000);
+  chain.tick();
+  chain.setHealth("Liora", "Alive");
+  assert.equal(chain.applyLive(chain.reviewLive("Liora", "end"), true), "");
+  assert.deepEqual(notices(), [delay.notice, swap.notice]);
+});
+
+test("visible change notices follow only raid or the existing joined call channel", () => {
+  for (const channel of ["Joined channel", "Group", "Tell next", "Silent", "Hidden UCS"]) {
+    const { chain } = rehearsal();
+    assert.ok(chain.configure({...chain.plan, channel, channelName: "RaidHeals", channelNumber: 7}, chain.order));
+    chain.distribute("Hidden UCS");
+    const change = chain.reviewLive("Liora", "delay", 2.8);
+    const expected = channel === "Joined channel" ? "@RaidHeals First gap on Thorne  3s to 2.8s" : undefined;
+    assert.equal(change.notice, expected);
+    assert.equal(chain.applyLive(change, true), "");
+    assert.deepEqual(chain.events.filter(e => e.text.includes("First gap on")).map(e => e.text), expected ? [expected] : []);
+    if (expected) {
+      chain.setUcsChannel("Named", "RaidHeals");
+      chain.distribute("Hidden UCS");
+      assert.equal(chain.reviewLive("Liora", "delay", 2.8).notice, undefined);
+    }
+  }
+});
+
+test("live rights require a session, reviewed delegates or confirmed coordinator death", () => {
+  const { chain } = rehearsal();
+  chain.distribute("Raid");
+  assert.match(chain.reviewLive("Liora", "delay", 2).error, /Hidden UCS/);
+  chain.distribute("Hidden UCS");
+  assert.equal(chain.followLive("Aldren", true), false);
+  assert.ok(chain.respond("Aldren", 1, "Accepted"));
+  assert.ok(chain.followLive("Elowen", true)); // Observer, still on group duty.
+  assert.equal(chain.member("Elowen").role, "Group");
+  assert.match(chain.reviewLive("Aldren", "delay", 2).error, /Only the coordinator/);
+  const manage = changes => chain.reviewLive("Liora", "permissions", {...chain.live.rules, ...changes});
+  for (const delegates of [[], ["Aldren", "Aldren"], ["Liora"], ["Nobody"], chain.order.slice(1)])
+    assert.ok(manage({role: "Named delegates", delegates}).error);
+  assert.equal(chain.applyLive(manage({role: "Named delegates", delegates: ["Aldren"], fallback: true})), "");
+  assert.match(chain.reviewLive("Aldren", "permissions", chain.live.rules).error, /Only the coordinator/);
+  assert.equal(chain.applyLive(chain.reviewLive("Aldren", "delay", 2)), "");
+  for (const state of ["Alive", "Unknown"]) {
+    chain.health.set("Liora", state);
+    assert.match(chain.reviewLive("Elowen", "delay", 4).error, /confirmed/);
+  }
+  chain.health.set("Liora", "Confirmed dead");
+  const pending = chain.reviewLive("Elowen", "delay", 4);
+  chain.health.set("Liora", "Alive");
+  assert.match(chain.applyLive(pending), /confirmed/);
+  chain.health.set("Liora", "Confirmed dead");
+  assert.equal(chain.applyLive(chain.reviewLive("Elowen", "delay", 4)), "");
+  assert.equal(chain.gap("Aldren"), 4);
+  chain.health.set("Liora", "Alive");
+  assert.equal(chain.applyLive(manage({role: "Any raid member", tank: false, delay: false})), "");
+  assert.match(chain.reviewLive("Elowen", "delay", 3).error, /disabled/);
+  assert.match(chain.reviewLive("Liora", "tank", {slot: "target", name: "Kael"}).error, /disabled/);
+  assert.equal(chain.applyLive(manage({delay: true})), "");
+  assert.equal(chain.applyLive(chain.reviewLive("Elowen", "delay", 3)), "");
+  const review = chain.reviewLive("Liora", "delay", 4);
+  chain.setRaidLeader("Aldren");
+  assert.equal(chain.live, null);
+  assert.match(chain.applyLive(review), /Stale/);
+  chain.setUcsChannel("Auto raid", "", false);
+  assert.equal(chain.distribute("Hidden UCS"), false);
+  assert.equal(chain.syncStatus("Aldren"), "Not sent");
+});
+
+test("downtime fallback waits for 15 seconds without contact and closes on reconnect", () => {
+  const { chain, advance } = rehearsal();
+  chain.distribute("Hidden UCS");
+  chain.followLive("Elowen", true);
+  const review = () => chain.reviewLive("Elowen", "delay", 2);
+  chain.setHealth("Liora", "Disconnected");
+  advance(16000);
+  assert.ok(review().error);
+  chain.setHealth("Liora", "Alive");
+  assert.equal(chain.applyLive(chain.reviewLive("Liora", "permissions", {...chain.live.rules, fallback: true})), "");
+  for (const state of ["Unknown", "Other zone"]) {
+    chain.setHealth("Liora", state);
+    advance(20000);
+    assert.ok(review().error);
+  }
+  for (const state of ["Zoning", "Disconnected"]) {
+    chain.setHealth("Liora", state);
+    advance(14999);
+    assert.ok(review().error);
+    advance(1);
+    const pending = review();
+    assert.equal(pending.error, undefined);
+    chain.setHealth("Liora", "Alive");
+    assert.match(chain.applyLive(pending), /confirmed/);
+    assert.ok(review().error);
+  }
+  chain.setHealth("Liora", "Linkdead");
+  assert.equal(chain.applyLive(review()), "");
+  chain.setHealth("Liora", "Alive");
+  assert.equal(chain.gap("Liora"), 2);
+  assert.equal(chain.fallbackReason, "");
+  assert.equal(chain.liveDenied("Liora", "delay"), "");
+});
+
+test("alternating tank slots validate a living replacement again on confirm", () => {
+  const { chain } = rehearsal();
+  const plan = {...chain.plan, style: "alternate", second: "Kael"};
+  assert.ok(chain.configure(plan, chain.order.slice(0, 4), "Mira"));
+  chain.distribute("Hidden UCS");
+  assert.ok(chain.respond("Aldren", chain.revision, "Accepted"));
+  const swap = name => chain.reviewLive("Liora", "tank", {slot: "second", name});
+  for (const name of ["Thorne", "Kael", "Outsider"]) assert.ok(swap(name).error);
+  const review = swap("Velora");
+  chain.health.set("Velora", "Confirmed dead");
+  assert.match(chain.applyLive(review), /living/);
+  chain.health.set("Velora", "Unknown");
+  assert.match(swap("Velora").error, /living/);
+  chain.health.set("Velora", "Alive");
+  assert.equal(chain.applyLive(swap("Velora")), "");
+  assert.equal(chain.targetFor("Aldren"), "Velora");
+  assert.equal(chain.target, "Thorne");
+  assert.equal(chain.plan.second, "Kael");
+});
+
+test("live delays shift every uneven gap and reject a shift outside the full range", () => {
+  const { chain } = rehearsal();
+  const plan = {...chain.plan, style: "continuous", cast: 10, recovery: 2.5, recast: 0, buffer: 0};
+  assert.ok(chain.configure(plan, chain.order.slice(0, 3)));
+  const startSession = () => {
+    chain.distribute("Hidden UCS");
+    for (const name of chain.order) assert.ok(chain.respond(name, chain.revision, "Accepted"));
+    chain.run();
+    chain.pause();
+  };
+  startSession();
+  const delay = seconds => chain.reviewLive("Liora", "delay", seconds);
+  for (const value of [0, .5, 60.1, 2.11, NaN, "4"]) assert.ok(delay(value).error);
+  assert.equal(chain.applyLive(delay(4.3)), "");
+  assert.deepEqual(chain.order.map(name => chain.gap(name)), [4.3, 4.3, 4.299]);
+  assert.deepEqual(chain.plan.gaps, [4.167, 4.167, 4.166]);
+  assert.equal(chain.mode, "paused");
+  assert.equal(chain.remaining, 4166);
+  assert.ok(chain.configure({...chain.plan, style: "stagger", gaps: [2.5, 3.5, 3]}, chain.order));
+  assert.equal(chain.live, null);
+  startSession();
+  assert.ok(delay(60).error);
+  assert.equal(chain.applyLive(delay(2)), "");
+  assert.deepEqual(chain.order.map(name => chain.gap(name)), [2, 3, 2.5]);
+});
+
 test("pause preserves the remainder and a missed call waits for a manual action", () => {
   const { chain, advance } = rehearsal();
   chain.run();

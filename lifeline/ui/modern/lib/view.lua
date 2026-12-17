@@ -1,7 +1,7 @@
 local social = dofile("lib/social.lua")
 local view = {}
 local page, kind, review, saved, feedback
-local requested,openSync,presetName,setupStep
+local requested,openSync,presetName,setupStep,liveStep
 local openAlerts,alertEdit
 local scale = 1
 local blue, pale, dim = {0.48,0.78,1}, {0.92,0.95,1}, {0.65,0.72,0.82}
@@ -47,10 +47,14 @@ local function combo(key,value,values,width)
     end
     return value
 end
-local sharing=dofile("lib/sharing.lua")({
-    button=button,text=text,at=at,combo=combo,social=social,
-    blue=blue,pale=pale,dim=dim,green=green,gold=gold,violet=violet
-})
+local function fit(label,width)
+    local copy=label
+    if ui.CalcTextSize(copy)>width*scale then
+        while #copy>1 and ui.CalcTextSize(copy.."...")>width*scale do copy=copy:sub(1,-2) end
+        return copy.."..."
+    end
+    return label
+end
 local function target(s)
     if s.aim == "tank" then return s.tank end
     if s.aim == "group" then return "Your group" end
@@ -63,9 +67,34 @@ local function status(p,s,who)
     ui.PopStyleColor()
     if result ~= current then p.act("status",who,result) end
 end
+local live,resetLive
 local function change(tab)
+    resetLive()
+    liveStep=nil
     page,feedback,review = tab,nil,nil
     alertEdit=nil
+end
+local function openLive(step)
+    change("Live")
+    liveStep=step
+end
+live,resetLive=dofile("lib/live.lua")({
+    button=button,text=text,at=at,combo=combo,fit=fit,color=color,
+    sync=function(step) change("Sync") requested=step end,
+    blue=blue,pale=pale,dim=dim,green=green,gold=gold,violet=violet
+})
+local sharing=dofile("lib/sharing.lua")({
+    button=button,text=text,at=at,combo=combo,social=social,openLive=openLive,
+    blue=blue,pale=pale,dim=dim,green=green,gold=gold,violet=violet
+})
+local function liveLabel(s)
+    return s.liveInvite and "Live!" or "Live"
+end
+local function liveHint(s)
+    if ui.IsItemHovered() then
+        ui.SetTooltip(s.liveInvite and ("Observer invitation from "..s.liveInvite)
+            or "Review live tanks, delays and raid permissions. Opening this never casts.")
+    end
 end
 local function transport(p,s)
     local started = s.mode == "Running" or s.mode == "Listening"
@@ -145,8 +174,20 @@ local function compact(p,s)
     local pending=s.inbox or s.presetInbox
     if button(pending and "Sync!" or "Full",55,"blue") then p.act(pending and "sync" or "full") end
     ui.SameLine()
-    text(pale,s.relay and "Call relay" or s.config.spell)
-    if s.chain then ui.SameLine() text(blue," / "..target(s)) end
+    if button(liveLabel(s),55,(s.liveInvite or s.liveActive) and "blue" or nil) then
+        openLive()
+        p.act("full")
+    end
+    liveHint(s)
+    ui.SameLine()
+    local spell=s.relay and "Call relay" or s.config.spell
+    text(pale,fit(spell,s.chain and 107 or 210))
+    if ui.IsItemHovered() then ui.SetTooltip(spell) end
+    if s.chain then
+        ui.SameLine()
+        text(s.liveActive and not s.liveObserver and gold or blue,fit("/ "..target(s),101))
+        if ui.IsItemHovered() then ui.SetTooltip(target(s)) end
+    end
     timer(s)
     actions(p,s)
     if s.chain then
@@ -204,7 +245,9 @@ end
 local function overview(p,s)
     local c = s.config
     text(pale,s.relay and "Call relay" or c.spell)
-    at(210) text(blue,"Target   "..target(s))
+    local following=s.liveActive and not s.liveObserver
+    at(210) text(following and gold or blue,fit((following and "Live   " or "Target   ")..target(s),199))
+    if ui.IsItemHovered() then ui.SetTooltip(target(s)) end
     at(420) text(dim,c.channel.."   /   "..(c.channel=="Hidden UCS" and s.ucsAudience or s.chain and c.preset or c.style))
     ui.Separator()
     if s.chain then
@@ -377,20 +420,27 @@ local function alerts(p,s)
     return dirty and "Save changes before previewing." or feedback or
         (v.prefs.enabled and "Sentinel alerts enabled when available." or "Sentinel alerts are off.")
 end
+local navWidths={74,76,112,105,89,75}
 local function full(p,s,api)
     local message
     for i,label in ipairs({"Chain","Setup","Assignments","Hotbuttons","Sync","Alerts"}) do
         if i>1 then ui.SameLine() end
         local pending=label=="Sync" and (s.inbox or s.presetInbox)
         local badge=s.inbox and s.presetInbox and "Sync   (2)" or "Sync   (1)"
-        if button(pending and badge or label,98,(page==label or pending) and "blue" or nil,
+        if button(pending and badge or label,navWidths[i],(page==label or pending) and "blue" or nil,
             not s.configured and label~="Setup" and label~="Sync" and label~="Alerts") then
             change(label)
             if pending then requested="Inbox" end
         end
     end
-    at(657)
-    if button("Compact",103,nil,not s.configured) then p.act("compact") end
+    ui.SameLine()
+    if button(liveLabel(s),66,(page=="Live" or s.liveActive or s.liveInvite) and "blue" or nil) then openLive() end
+    liveHint(s)
+    at(666)
+    if button("Compact",94,nil,not s.configured) then
+        if page=="Live" then change("Chain") end
+        p.act("compact")
+    end
     ui.Separator()
     if ui.BeginChild("content",0,-47*scale,false) then
         if page=="Chain" then overview(p,s)
@@ -399,6 +449,9 @@ local function full(p,s,api)
             setupStep=nil
         elseif page=="Assignments" then assignments(p,s)
         elseif page=="Alerts" then message=alerts(p,s)
+        elseif page=="Live" then
+            message=live(p,s,scale,liveStep)
+            liveStep=nil
         elseif page=="Sync" then
             message=sharing(p,s,api,scale,requested,presetName)
             requested,presetName=nil,nil
@@ -419,9 +472,10 @@ function view.draw(p,api)
         end
         p.room(s.lookup,index)
     end
-    if not s or not s.visible then return end
-    if not page or (not s.configured and page ~= "Setup" and page~="Sync" and page~="Alerts") then
+    if not s or not s.visible then resetLive() return end
+    if not page or (not s.configured and page ~= "Setup" and page~="Sync" and page~="Alerts" and page~="Live") then
         change(s.initialTab or (not s.configured and "Setup" or "Chain"))
+        liveStep=s.initialLive
     end
     if s.openSync~=openSync then
         openSync=s.openSync
@@ -432,7 +486,8 @@ function view.draw(p,api)
     local io = ui.GetIO()
     scale = io.uiScale or 1
     local small = s.compact
-    local tall=page=="Setup" or page=="Sync"
+    if small and page=="Live" then change("Chain") end
+    local tall=page=="Setup" or page=="Sync" or page=="Live"
     local width,height = (small and 378 or 792)*scale,(small and (s.chain and 244 or 213) or tall and 610 or 540)*scale
     ui.SetNextWindowSize(width,height,ui.Cond.FirstUseEver)
     ui.SetNextWindowSizeConstraints(width,math.min(height,io.height),math.max(width,io.width),math.max(height,io.height))
@@ -454,7 +509,7 @@ function view.draw(p,api)
     ui.PopFont()
     ui.PopStyleVar(5)
     ui.PopStyleColor(n)
-    if not open then p.act("close") end
+    if not open then resetLive() p.act("close") end
 end
 
 return view

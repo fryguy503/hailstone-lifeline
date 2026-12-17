@@ -192,8 +192,8 @@ return function(u)
     end
 
     local callHelp={
-        ["Raid"]="Everyone in your raid sees the call. Join a raid before pressing.",
-        ["Group"]="Calls go to your current group. Join a group before pressing.",
+        ["Raid"]="Everyone in your raid sees the /rsay call. Hidden UCS can carry sync data separately.",
+        ["Group"]="Your group sees the /gsay call. Hidden UCS can carry sync data separately.",
         ["Hidden UCS"]="Enable Hidden UCS in Sync on each client. Matching plans receive handoffs without a chat line. The channel is shared.",
         ["Tell next"]="Only the next healer gets a private tell. Others track turns locally.",
         ["Silent"]="No chat or SOS. Advance other healers' turns with Called."

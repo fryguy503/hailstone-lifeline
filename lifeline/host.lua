@@ -251,6 +251,8 @@ return function(mq, client, engine)
         local roster, gems = {}, {}
         local raid = client.raid()
         local leader=raidLeader(raid)
+        -- The roster may arrive after the player during zone-in. Never send while it is absent.
+        if e.liveZoning and not leader then return end
         if leader~=host.ucsLeader then
             host.ucsLeader=leader
             if host.ucsMode=="Auto raid" then
@@ -285,7 +287,8 @@ return function(mq, client, engine)
             if receivedTopic~=topic or type(payload)~="string" or #payload>180 or type(sender)~="string"
                 or not host.present() or not sameWorld() or not sameAudience(sender) or host.ucsStatus()~="ready" then return end
             if payload:sub(1,3)=="C1 " then e.receive(sender,engine.hidden,payload)
-            elseif payload:sub(1,4)=="SY1 " then sync.receive(sender,engine.hidden,payload) end
+            elseif payload:sub(1,4)=="SY1 " then sync.receive(sender,engine.hidden,payload)
+            elseif payload:sub(1,3)=="L1 " then sync.liveReceive(sender,payload) end
         end
         if ucsSupported() then
             useChannel("Auto raid","",0)

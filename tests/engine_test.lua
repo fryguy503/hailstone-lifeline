@@ -246,7 +246,7 @@ test("matching advisory chat advances the display once without commands", functi
     e.receive("Liora","Raid",body)
     assert(e.snapshot().active == "Aldren")
     assert(h.advance(30000).mode == "Missed" and #h.casts == 0 and #h.sent == 0)
-    local disabled = fixture("Aldren", plan())
+    local disabled = fixture("Aldren", plan({follow=false}))
     disabled.act("run")
     disabled.receive("Liora","Raid",body)
     assert(disabled.snapshot().active == "Liora")

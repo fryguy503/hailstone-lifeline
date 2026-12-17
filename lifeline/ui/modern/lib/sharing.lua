@@ -3,11 +3,13 @@ return function(u)
     local button,text,at,combo=u.button,u.text,u.at,u.combo
     local blue,pale,dim,green,gold,violet=u.blue,u.pale,u.dim,u.green,u.gold,u.violet
     local tab,review,saved,feedback,confirmation,trust,follow,seen,plan
-    local route,presetRoute
+    local route,presetRoute,routeChosen,presetChosen,followLive
     local recipient=""
     local selected,names,revision,preview,seenPreset,copyName,showPreset
     local draftMode,draftName,automatic,scope
     local hidden="Hidden UCS"
+    local unavailable="Choose route"
+    local visibleCalls={Raid="Raid /rsay",Group="Group /gsay"}
     local reason={
         unsupported="Update Hailstone for Hidden UCS, or use Tells.",
         disabled="Check chat and channel command permissions, or choose another route.",
@@ -124,7 +126,7 @@ return function(u)
         local style=c.preset~="" and c.preset or c.style
         text(blue,style)
         at(195) text(pale,c.style=="Call relay" and "Calls only" or c.spell)
-        at(415) text(dim,"Calls   "..c.channel)
+        at(415) text(dim,"Calls   "..(visibleCalls[c.channel] or c.channel))
         if c.preset~="" and c.style~="Call relay" then at(600) text(blue,("%gs cycle"):format(cycle)) end
         if style=="No downtime CCH" then
             text(dim,("Cast %gs    /    Recovery %gs    /    Recast %gs    /    Buffer %gs    /    Verify local timing"):
@@ -139,7 +141,7 @@ return function(u)
     local function distribute(p,s,v,api,scale)
         if not s.configured then text(dim,"Save a plan in Setup to distribute hotkeys.") return end
         local options=routes(api,s)
-        if listed(options,route)=="" then route="Tells" confirmation=nil end
+        if listed(options,route)=="" then route=unavailable confirmation=nil end
         summary(s.config,v.cycle)
         if v.warning and s.config.preset~="No downtime CCH" then text(gold,v.warning) end
         ui.Separator()
@@ -149,7 +151,7 @@ return function(u)
         at(362) text(dim,"Offset")
         at(460) text(dim,"Next")
         at(610) text(dim,"Response")
-        if ui.BeginChild("Recipients",0,167*scale,false) then
+        if ui.BeginChild("Recipients",0,148*scale,false) then
             for _,r in ipairs(v.rows) do
                 local tint=r.status=="Ready" and green or r.status=="Accepted" and blue or
                     (r.status=="Declined" or r.status=="Needs update") and gold or dim
@@ -169,8 +171,8 @@ return function(u)
             text(dim,"Share via")
             at(93)
             local selection=combo("distribution",route,options,184)
-            if route~=selection then route,confirmation=selection,nil end
-            local blocked=route==hidden and s.ucs~="ready"
+            if route~=selection then route,confirmation,routeChosen=selection,nil,true end
+            local blocked=route==unavailable or (route==hidden and s.ucs~="ready")
             if blocked then confirmation=nil end
             ui.SameLine()
             if confirmation==v.id then
@@ -184,12 +186,21 @@ return function(u)
                 confirmation=v.id
             end
             ui.SameLine() text(v.updated and gold or dim,("%d recipients   /   %s"):format(v.recipients,v.id))
-            text((blocked or confirmation) and gold or dim,route==hidden and ucsHelp(s) or route=="Tells" and
+            text((blocked or confirmation) and gold or dim,route==unavailable and "Channel changed. Choose a new route before sharing." or
+                route==hidden and ucsHelp(s) or route=="Tells" and
                 "Send the full plan privately to each listed healer. Replies come back by tell." or
                 "Everyone in this channel can read the plan. Only listed healers see an offer.")
         end
         if v.updated then text(gold,"Saved plan changed. Redistribute to collect new replies.") end
-        text(dim,"Ready is confirmed by each healer. It does not verify placement or spell readiness.")
+        if s.chain and route==hidden and u.openLive then
+            if button("Live controls",144,"blue") then u.openLive(s.liveActive and "Permissions" or nil) end
+            ui.SameLine()
+            text(dim,s.liveActive and "Distributing again shares the saved plan. Review live changes first." or
+                "Distribute in a raid to coordinate live tanks and timing.")
+        else
+            text(dim,"Share via sends the plan. Setup selects the call channel for each press.")
+        end
+        text(dim,"Ready is a healer's reply. Check your own spell and hotbar before starting.")
     end
 
     -- Match the public fields actually carried by chat. Never show a local note
@@ -244,11 +255,11 @@ return function(u)
         details(preview,scale)
         text(dim,"Includes the names above. Private notes, display settings and hotbuttons stay local.")
         local options=routes(api,s)
-        if listed(options,presetRoute)=="" then presetRoute,confirmation="Tells",nil end
+        if listed(options,presetRoute)=="" then presetRoute,confirmation=unavailable,nil end
         text(dim,"Send via")
         at(98)
         local selection=combo("presetRoute",presetRoute,options,180)
-        if presetRoute~=selection then presetRoute,confirmation=selection,nil end
+        if presetRoute~=selection then presetRoute,confirmation,presetChosen=selection,nil,true end
         local private=presetRoute=="Tells"
         if private then
             ui.SameLine() text(dim,"Character")
@@ -257,7 +268,7 @@ return function(u)
             local nextRecipient=ui.InputText("##presetRecipient",recipient,33)
             if nextRecipient~=recipient then recipient,confirmation=nextRecipient,nil end
         end
-        local invalid=(private and (not recipient:match("^[A-Za-z]+$") or recipient:lower()==s.me:lower()))
+        local invalid=presetRoute==unavailable or (private and (not recipient:match("^[A-Za-z]+$") or recipient:lower()==s.me:lower()))
             or (presetRoute==hidden and s.ucs~="ready")
         if invalid then confirmation=nil end
         if confirmation then
@@ -271,7 +282,8 @@ return function(u)
         else
             if button("Review share",148,"main",s.preview or invalid) then confirmation=preview.id end
             ui.SameLine()
-            text(invalid and gold or dim,presetRoute==hidden and ucsHelp(s) or private and "Enter another player's name for a private tell." or
+            text(invalid and gold or dim,presetRoute==unavailable and "Choose another route before sharing." or
+                presetRoute==hidden and ucsHelp(s) or private and "Enter another player's name for a private tell." or
                 "Everyone in this channel can read the preset.")
         end
         text(dim,"Outside a raid, have recipients set your name in Sync > Inbox.")
@@ -325,6 +337,10 @@ return function(u)
             text(dim,"Outside a raid, enter a coordinator for tells, joined channels or Hidden UCS.")
             text(blue,ucsHelp(s))
             text(dim,"Offers expire after three minutes. Use a common language for chat.")
+            if s.liveInvite and u.openLive then
+                if button("Review live invite",180,"blue") then u.openLive() end
+                ui.SameLine() text(violet,"Observer invitation from "..s.liveInvite)
+            end
             if v.accepted then text(green,"Current set from "..v.accepted.sender.."   /   "..v.accepted.id) end
             return
         end
@@ -353,21 +369,26 @@ return function(u)
             (r.offset and ("+%gs    /    "):format(r.offset) or "")..(r.next~="" and "Next   "..r.next or "Direct")))
         ui.TextWrapped("Order    "..c.order..(c.backup~="" and "     /     Backup   "..c.backup or ""))
         if c.second~="" then text(pale,"Alternating    "..c.target.."   /   "..c.second) end
-        if ui.BeginChild("OfferLines",0,177*scale,true) then lines(item.drafts) end
+        if ui.BeginChild("OfferLines",0,(item.live and 118 or 167)*scale,true) then lines(item.drafts) end
         ui.EndChild()
         if c.preset~="" and c.channel~="Silent" then
             follow=ui.Checkbox("Follow matching handoff calls",follow)
-            ui.SameLine()
+            if item.live then ui.SameLine() end
         end
-        text(dim,"Accept replaces your plan and resets timing.")
+        if item.live then
+            followLive=ui.Checkbox("Follow live changes",followLive==true)
+            text(gold,"Authorized raid members can change the planned tank and timing. Every heal still needs a press.")
+        end
+        text(dim,"Accept replaces your plan and resets timing. Save buttons separately.")
         local blocked=(item.route==hidden or c.channel==hidden) and s.ucs~="ready"
-        if button("Accept plan",143,"main",s.preview or blocked) and p.sync("accept",item.ticket,follow) then
+        if button("Accept plan",143,"main",s.preview or blocked) and
+            p.sync("accept",item.ticket,item.live and {follow=follow,live=followLive==true} or follow) then
             shift("My set")
         end
         ui.SameLine()
         if button("Decline",104,"warn",s.preview) then p.sync("decline",item.ticket) end
         ui.SameLine() text(blocked and gold or dim,blocked and ucsHelp(s) or item.route==hidden and
-            "Replies use the shared UCS channel." or "Both reply by tell. Save buttons separately.")
+            "Replies use the shared UCS channel." or "Both reply by tell.")
     end
     local function localDrafts(p)
         local all={}
@@ -426,9 +447,11 @@ return function(u)
     return function(p,s,api,scale,requested,presetName)
         local v=p.sync("view")
         if not v then return end
-        if not route then
-            route=s.ucsEnabled and (s.ucsCustom or s.ucsIssue) and hidden or "Tells"
-            presetRoute=route
+        -- A lost UCS connection must not turn a reviewed send into visible chat.
+        if not route then route,presetRoute="Tells","Tells" end
+        if s.ucsEnabled and (s.ucsCustom or s.ucsIssue or s.ucs=="ready") then
+            if not routeChosen and route~=hidden then route,confirmation=hidden,nil end
+            if not presetChosen and presetRoute~=hidden then presetRoute,confirmation=hidden,nil end
         end
         if scope~=s.ucsScope then
             scope=s.ucsScope
@@ -439,7 +462,7 @@ return function(u)
         end
         if not tab then shift(s.configured and "Distribute" or "Inbox") end
         if v.offer and seen~=v.offer.ticket then
-            seen,follow,showPreset=v.offer.ticket,s.config.follow,false
+            seen,follow,showPreset,followLive=v.offer.ticket,s.config.follow,false,v.offer.live==true
             shift("Inbox")
         elseif not v.offer then seen=nil end
         if v.presetOffer and seenPreset~=v.presetOffer.ticket then

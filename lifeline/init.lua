@@ -13,11 +13,12 @@ end
 while not inZone() do mq.delay(200) end
 
 local host = connect(mq,client,engine)
+require("raid")(mq,client,host)
 local state = engine.new(host,host.load())
 local library = require("library")(engine,host)
 local alerts = notifications(mq,host)
 state.alert = alerts.emit
-local sync = link(engine,host,state,library)
+local sync = link(engine,host,state,library,require("control"))
 host.refresh(state)
 host.listen(state,sync)
 

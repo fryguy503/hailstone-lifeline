@@ -31,6 +31,10 @@ class Lifeline {
     return leader ? "LLRaid" + Lifeline.roomTag(leader.toLowerCase()) : "";
   }
   static tanks = ["Thorne", "Kael", "Velora"];
+  static liveRoles = ["Coordinator only", "Named delegates", "Any raid member"];
+  static health = ["Alive", "Confirmed dead", "Unknown"];
+  static coordinatorStates = [...Lifeline.health, "Other zone", "Zoning", "Disconnected", "Linkdead"];
+  static contactGrace = 15000;
   static validNumber(n) { return Number.isInteger(n) && n >= 1 && n <= 10; }
   static spells = ["Complete Heal", "Greater Healing", "Superior Healing", "Remedy"];
   static routes = ["Tells", "Raid", "Group", Lifeline.ucs, ...Array.from({length: 10}, (_, i) => "Channel " + (i + 1))];
@@ -73,6 +77,10 @@ class Lifeline {
     this.mockJoined = new Set();
     this.mockUcs = new Set(this.people.map(p => p.name));
     this.presetInbox = new Map();
+    this.raidNames = [...this.people.map(p => p.name), ...Lifeline.tanks];
+    this.health = new Map(this.raidNames.map(name => [name, "Alive"]));
+    this.live = null;
+    this.sessionNumber = 0;
     this.alerts = {
       enabled: false, service: "Available", style: "Banner", listener: "Liora",
       turn: true, due: true, cover: true, offer: true
@@ -88,11 +96,12 @@ class Lifeline {
   get target() {
     if (this.style.ownGroup) return "Your group";
     if (this.style.current) return "Current target";
-    return this.targetFor(this.scheduled);
+    return this.targetFor(this.scheduled, this.active);
   }
-  targetFor(name) {
+  targetFor(name, owner = name) {
+    const settings = this.live?.applied.get(owner) || this.plan;
     return this.plan.style === "alternate" && this.order.indexOf(name) % 2 === 1
-      ? this.plan.second : this.plan.target;
+      ? settings.second : settings.target;
   }
   get paired() { return this.plan.style === "paired"; }
   laneOf(name) { return this.paired ? this.order.indexOf(name) % 2 : 0; }
@@ -102,8 +111,12 @@ class Lifeline {
   get covering() { return this.clock.covering; }
   get idle() { return this.clocks.every(clock => clock.mode === "idle"); }
   get canCover() { return this.backup?.status === "Ready" && this.clocks.every(clock => !clock.covering); }
-  gap(name) {
-    return this.plan.gaps?.[this.order.indexOf(name)] ?? this.plan.interval;
+  gap(name, owner = name) {
+    const base = this.plan.gaps?.[this.order.indexOf(name)] ?? this.plan.interval;
+    return (Math.round(base * 1000) + (this.live?.applied.get(owner)?.delta || 0)) / 1000;
+  }
+  liveGaps(delta = this.live?.current.delta || 0) {
+    return this.order.map(name => (Math.round(this.gap(name, null) * 1000) + delta) / 1000);
   }
   offset(name) {
     const lane = this.laneOrder(this.laneOf(name));
@@ -167,7 +180,8 @@ class Lifeline {
     this.notice = null;
     this.lane = 0;
     this.player = this.people[0].name;
-    const left = Math.round((this.plan.style === "continuous" ? this.plan.gaps.at(-1) : this.plan.interval) * 1000);
+    const left = Math.round((this.plan.style === "continuous" ? this.plan.gaps.at(-1) : this.plan.interval) * 1000)
+      + (this.live?.applied.get(this.order[0])?.delta || 0);
     this.clocks = Array.from({length: this.paired ? 2 : 1}, () =>
       ({turn: 0, covering: false, mode: "idle", left, duration: left, warned: false}));
   }
@@ -183,7 +197,7 @@ class Lifeline {
       if (left > 0) {
         clock.warned = true;
         if (active === this.alerts.listener && this.member(active).status === "Ready")
-          this.notify("due", "Heal due · " + this.targetFor(slot));
+          this.notify("due", "Heal due · " + this.targetFor(slot, active));
         return;
       }
       clock.left = 0;
@@ -216,6 +230,7 @@ class Lifeline {
 
   setStatus(name, status) {
     this.member(name).status = status;
+    if (name === this.live?.coordinator) this.updateContact();
     this.clocks.forEach((clock, lane) => {
       const active = clock.covering ? this.backup.name : this.laneOrder(lane)[clock.turn];
       if (active === name && status !== "Ready") this.pause(lane);
@@ -306,6 +321,7 @@ class Lifeline {
         Object.assign(person, {role: "Group", note: "Group 1"});
     }
     this.revision = revision + Number(previous !== this.signature);
+    if (revision !== this.revision) this.live = null;
     return true;
   }
 
@@ -326,7 +342,10 @@ class Lifeline {
     this.plan = { ...plan };
     this.order = [...order];
     this.recalculate();
-    if (this.signature !== previous) this.revision++;
+    if (this.signature !== previous) {
+      this.revision++;
+      this.live = null;
+    }
     this.reset();
     this.log(this.style.name + " selected. " + (this.style.direct
       ? "Press to cast as " + this.active + "." : order[0] + " leads the rotation."));
@@ -358,6 +377,7 @@ class Lifeline {
       }
       this.recalculate();
       this.revision++;
+      this.live = null;
       this.reset();
     }
     Object.assign(p, { role, note });
@@ -401,6 +421,7 @@ class Lifeline {
     if (leader === this.raidLeader) return true;
     if (this.ucsMode === "Auto raid") return this.setUcsChannel("Auto raid", "", this.ucsEnabled, leader);
     this.raidLeader = leader;
+    this.live = null;
     return true;
   }
 
@@ -418,6 +439,7 @@ class Lifeline {
   }
 
   resetUcs() {
+    this.live = null;
     // Nothing reviewed for another audience may be sent or accepted in this one.
     const hiddenPlan = this.plan.channel === Lifeline.ucs;
     for (const p of this.people) if (hiddenPlan || p.offer?.route === Lifeline.ucs) delete p.offer;
@@ -430,12 +452,14 @@ class Lifeline {
   }
 
   ucsReady(name) {
+    if (name === this.live?.coordinator && ["Zoning", "Disconnected", "Linkdead"].includes(this.health.get(name))) return false;
     return this.ucsStatus === "ready" && this.mockUcs.has(name) && this.member(name)?.status !== "Offline";
   }
 
   setMockUcs(names) {
     if (!Array.isArray(names) || !names.every(name => this.member(name))) return false;
     this.mockUcs = new Set(names);
+    this.updateContact();
     for (const p of this.people) {
       if (!this.mockUcs.has(p.name) && p.offer?.route === Lifeline.ucs && p.offer.status === "Pending")
         delete p.offer;
@@ -449,15 +473,20 @@ class Lifeline {
     if (!Lifeline.routes.includes(route) || !this.recipients.length) return false;
     const hidden = route === Lifeline.ucs;
     if (hidden && !this.ucsReady("Liora")) return false;
+    if (hidden && !this.style.direct && this.raidLeader) {
+      if (!this.live) this.startLive();
+    } else this.live = null;
     let count = 0;
     for (const name of this.recipients) {
       const p = this.member(name);
       if (p.offer && hidden !== (p.offer.route === Lifeline.ucs)) delete p.offer;
+      if (p.offer && p.offer.session !== this.live?.id) delete p.offer;
       if (hidden && !this.ucsReady(name)) continue;
       if (p.status === "Offline" || ["Accepted", "Ready"].includes(this.syncStatus(name))) continue;
       if (p.index && name === this.alerts.listener && this.syncStatus(name) !== "Pending")
         this.notify("offer", "Liora shared hotkeys · v" + this.revision);
       p.offer = { route, revision: this.revision, status: "Pending" };
+      if (this.live) p.offer.session = this.live.id;
       count++;
     }
     this.log("Plan v" + this.revision + " via " + route + " · " + count + " awaiting review. "
@@ -465,7 +494,7 @@ class Lifeline {
     return true;
   }
 
-  respond(name, revision, decision, spell = this.plan.spell, slot = name, channelNumber = this.plan.channelNumber) {
+  respond(name, revision, decision, spell = this.plan.spell, slot = name, channelNumber = this.plan.channelNumber, follow = true) {
     const p = this.member(name);
     if (!this.recipients.includes(name) || revision !== this.revision || p.status === "Offline") return false;
     const previous = this.syncStatus(name);
@@ -481,6 +510,8 @@ class Lifeline {
         if (!this.style.callsOnly && !Lifeline.spellsFor(this.plan.style).includes(spell)) return false;
         if (this.joined && !Lifeline.validNumber(channelNumber)) return false;
         Object.assign(p.offer, { spell, slot, channelNumber });
+        if (follow && hidden && p.offer.session && this.live?.id === p.offer.session)
+          this.live.applied.set(name, this.live.current);
       }
     }
     p.offer.status = decision;
@@ -498,6 +529,153 @@ class Lifeline {
       ? this.member(owner).offer.spell : this.plan.spell;
   }
 
+  // Rehearse one coordinator and independent local copies. Live state never enters the saved plan.
+  startLive() {
+    const current = {target: this.plan.target, second: this.plan.second, delta: 0};
+    this.health.set("Liora", "Alive");
+    this.live = {
+      id: ++this.sessionNumber, coordinator: "Liora", seq: 0, history: [], current, lostAt: null,
+      applied: new Map([["Liora", current]]),
+      rules: {role: Lifeline.liveRoles[0], delegates: [], fallback: false, tank: true, delay: true}
+    };
+  }
+
+  liveOnline(who) {
+    return !!this.raidLeader && this.ucsStatus === "ready" && (Lifeline.tanks.includes(who) || this.ucsReady(who));
+  }
+
+  setHealth(who, state) {
+    if (!this.live || !this.raidNames.includes(who)) return false;
+    const coordinator = who === this.live.coordinator;
+    if (!(coordinator ? Lifeline.coordinatorStates : Lifeline.health).includes(state)) return false;
+    this.health.set(who, state);
+    if (coordinator) this.updateContact();
+    return true;
+  }
+
+  updateContact() {
+    const session = this.live;
+    if (!session) return;
+    if (!this.liveOnline(session.coordinator)) session.lostAt ??= this.now();
+    else {
+      session.lostAt = null;
+      session.applied.set(session.coordinator, session.current);
+    }
+  }
+
+  followLive(who, enabled) {
+    const session = this.live;
+    if (!session || who === session.coordinator || !this.raidNames.includes(who)) return false;
+    if (!enabled) return session.applied.delete(who);
+    if (!this.liveOnline(who)) return false;
+    if (this.recipients.includes(who) && (this.member(who).offer?.session !== session.id ||
+        !["Accepted", "Ready"].includes(this.syncStatus(who)))) return false;
+    session.applied.set(who, session.current);
+    return true;
+  }
+
+  get contactGraceLeft() {
+    const start = this.live?.lostAt;
+    return start == null ? 0 : Math.max(0, start + Lifeline.contactGrace - this.now());
+  }
+
+  get fallbackReason() {
+    if (!this.live?.rules.fallback) return "";
+    if (this.health.get(this.live.coordinator) === "Linkdead") return "Linkdead";
+    if (this.live.lostAt !== null) return this.contactGraceLeft ? "" : "No contact";
+    return this.health.get(this.live.coordinator) === "Confirmed dead" ? "Dead" : "";
+  }
+
+  liveDenied(actor, kind) {
+    const session = this.live;
+    if (!session) return "Distribute a rotation via Hidden UCS while in a raid.";
+    if (!this.liveOnline(actor)) return "Connect to the raid’s UCS channel first.";
+    if (!session.applied.has(actor)) return "Open Raid to join this session and follow live changes.";
+    if (session.applied.get(actor) !== session.current) return "Outdated session. Review the current settings and rejoin.";
+    const {rules, coordinator} = session;
+    if (kind === "end") return actor === coordinator ? "" : "Only the coordinator can end the session.";
+    if (kind === "permissions") return actor === coordinator ? "" : "Only the coordinator can change permissions.";
+    if (kind === "delay" && !this.style.timed) return "Call relays have no delay.";
+    if (!rules[kind]) return "The coordinator disabled this control.";
+    if (actor === coordinator || rules.role === "Any raid member" ||
+        (rules.role === "Named delegates" && rules.delegates.includes(actor))) return "";
+    if (rules.fallback) return this.fallbackReason
+      ? "" : "Fallback requires a confirmed death, linkdead status or 15 seconds without coordinator contact.";
+    return "Only the coordinator" + (rules.role === "Named delegates" ? " and named delegates" : "") + " can send changes.";
+  }
+
+  reviewLive(actor, kind, input) {
+    const denied = this.liveDenied(actor, kind);
+    if (denied) return {error: denied};
+    const {id, seq, current} = this.live;
+    const review = {id, seq, actor, kind, fallback: this.fallbackReason};
+    const route = this.plan.channel === "Raid" ? "/rsay"
+      : this.joined && !this.reservedRoom(this.plan.channelName) ? "@" + this.plan.channelName : "";
+    if (kind === "end") {
+      review.summary = "End this session and return followers to their saved plan";
+    } else if (kind === "permissions") {
+      const {role, delegates, fallback, tank, delay} = input || {};
+      if (!Lifeline.liveRoles.includes(role) || !Array.isArray(delegates) || delegates.length > 3 ||
+          delegates.some(name => !this.raidNames.includes(name) || name === actor) ||
+          new Set(delegates).size !== delegates.length || ![fallback, tank, delay].every(v => typeof v === "boolean"))
+        return {error: "Choose up to three different raid members."};
+      if (role === "Named delegates" && !delegates.length) return {error: "Select at least one delegate."};
+      review.value = {role, delegates: role === "Named delegates" ? [...delegates] : [], fallback, tank, delay};
+      review.summary = role + (role === "Named delegates" ? " · " + delegates.join(", ") : "");
+    } else if (kind === "tank") {
+      const {slot, name} = input || {};
+      if (slot !== "target" && !(slot === "second" && this.plan.style === "alternate")) return {error: "Check the tank slot."};
+      if (!Lifeline.tanks.includes(name) || this.health.get(name) !== "Alive") return {error: "Choose a living raid tank."};
+      if (name === current.target || name === current.second) return {error: "Choose a different tank."};
+      review.value = {slot, name};
+      review.summary = (slot === "second" ? "Tank B" : "Tank A") + " · " + current[slot] + " → " + name;
+      if (route) review.notice = route + (slot === "second" ? " Second tank swap  " : " Tank swap  ") + current[slot] + " to " + name;
+    } else if (kind === "delay" && Number.isInteger(input * 10) && typeof input === "number" && input >= .5 && input <= 60) {
+      const first = this.gap(this.order[0], null);
+      const delta = Math.round(input * 1000) - Math.round(first * 1000);
+      if (delta === current.delta) return {error: "Choose a different delay."};
+      const gaps = this.liveGaps(delta);
+      if (!Lifeline.validGaps(gaps))
+        return {error: "Every shifted delay must stay between 0.5 and 60 seconds."};
+      review.value = input;
+      review.gaps = gaps;
+      const oldGap = this.liveGaps()[0];
+      review.summary = "First gap · " + Lifeline.seconds(oldGap) + " → " + Lifeline.seconds(input);
+      if (route) review.notice = route + " First gap on " + current.target + "  " + oldGap + "s to " + input + "s";
+    } else return {error: "Use 0.5 to 60 seconds in tenths."};
+    return review;
+  }
+
+  applyLive(review, announce = false) {
+    if (!this.live || !review || this.live.id !== review.id || this.live.seq !== review.seq)
+      return "Stale review. Review the latest change first.";
+    const fresh = this.reviewLive(review.actor, review.kind, review.value);
+    if (fresh.error) return fresh.error;
+    if (JSON.stringify(fresh) !== JSON.stringify(review)) return "Review changed. Check the settings again.";
+    const {kind, value, actor, summary} = fresh;
+    const session = this.live;
+    if (kind === "end") {
+      this.live = null;
+      this.log(actor + " ended the live session. Saved targets and delays restored.");
+      return "";
+    }
+    if (kind === "permissions") session.rules = value;
+    else {
+      const next = {...session.current};
+      if (kind === "tank") next[value.slot] = value.name;
+      else next.delta = Math.round(value * 1000) - Math.round(this.gap(this.order[0], null) * 1000);
+      session.current = next;
+      for (const name of session.applied.keys()) if (this.liveOnline(name)) session.applied.set(name, next);
+    }
+    session.seq++;
+    const last = actor + " · " + summary;
+    session.history.unshift(last);
+    session.history.length = Math.min(session.history.length, 4);
+    this.log("Live " + session.seq + " · " + last, "accent");
+    if (announce === true && fresh.notice) this.log(fresh.notice, "accent");
+    return "";
+  }
+
   get joined() { return this.plan.channel === "Joined channel"; }
   callNumber(owner) {
     return ["Accepted", "Ready"].includes(this.syncStatus(owner))
@@ -513,10 +691,10 @@ class Lifeline {
   }
 
   // Chat already identifies the speaker. Keep both previews consistent with the Lua handoff.
-  callText(type, slot, target, next) {
+  callText(type, slot, target, next, owner = null) {
     if (type === "emergency") return "Extra heals needed on " + target;
     const call = type === "skip" ? "Skipping " : this.style.callsOnly ? "Handoff for " : "Healing ";
-    const delay = this.style.timed ? " in " + Lifeline.seconds(this.gap(slot)) : "";
+    const delay = this.style.timed ? " in " + Lifeline.seconds(this.gap(slot, owner)) : "";
     return call + target + " - " + next + " next" + delay;
   }
 
@@ -526,14 +704,14 @@ class Lifeline {
   }
 
   // A plain social is a snapshot. Chat describes the intended cast, never its outcome.
-  draft(owner, type, slot = owner, spell = this.localSpell(owner), number = this.callNumber(owner)) {
+  draft(owner, type, slot = owner, spell = this.localSpell(owner), number = this.callNumber(owner), liveOwner = null) {
     const { channel } = this.plan;
-    const target = this.targetFor(slot);
+    const target = this.targetFor(slot, liveOwner);
     const style = this.style;
     const next = this.after(slot);
     const chat = this.chatPrefix(next, number);
     const aim = style.ownGroup ? "group" : style.current ? "current target" : target;
-    const call = chat + " " + this.callText(type, slot, aim, next);
+    const call = chat + " " + this.callText(type, slot, aim, next, liveOwner);
     const cast = '/cast "=' + spell + '"';
     const targetCast = ["/target pc =" + target, cast];
     if (style.direct) {
@@ -615,13 +793,15 @@ class Lifeline {
     if (this.joined && this.reservedRoom(this.plan.channelName)) return "Reserved UCS channel. Choose another call channel.";
     if (this.plan.channel === Lifeline.ucs && !this.ucsReady(item.owner))
       return item.owner + " needs mock UCS. Open Sync and check Hidden UCS settings.";
+    // The reviewed action is fixed. Resolve its live target and delay only on this player press.
+    item = this.draft(item.owner, item.type, item.slot, undefined, undefined, item.owner);
     if (item.type === "emergency") {
       const lane = this.laneOf(item.slot);
       if (!this.style.direct && item.owner !== this.alerts.listener && this.observing(lane) &&
           (this.plan.channel !== Lifeline.ucs || this.ucsReady(this.alerts.listener)) &&
           (this.clocks[lane].mode === "running" || this.style.callsOnly) &&
           (this.plan.channel !== "Tell next" || this.after(item.slot) === this.alerts.listener))
-        this.notify("sos", "SOS from " + item.owner + " · " + this.targetFor(item.slot));
+        this.notify("sos", "SOS from " + item.owner + " · " + this.targetFor(item.slot, item.owner));
       this.log(item.lines[0], "warn");
       return "";
     }
@@ -639,7 +819,7 @@ class Lifeline {
     const continueRun = this.mode === "running" || this.mode === "missed";
     if (this.observing(this.lane)) this.clearTurnAlert();
     this.clock.warned = false;
-    this.clock.left = this.clock.duration = Math.round(this.gap(this.scheduled) * 1000);
+    this.clock.left = this.clock.duration = Math.round(this.gap(this.scheduled, item.owner) * 1000);
     this.clock.turn = (this.clock.turn + 1) % this.laneOrder().length;
     this.clock.covering = false;
     if (continueRun) {

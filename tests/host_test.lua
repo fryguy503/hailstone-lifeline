@@ -54,9 +54,14 @@ local function clientFixture(name)
     function client.raid()
         if f.leader then
             return {active=p.in_raid, leader=f.leader, name=f.names or {"Aldren","Liora","Mira"},
-                pct_mana={-1,-1,-1}, group={3,3,3}, flags={0,0,0}}
+                pct_mana={-1,-1,-1}, group={3,3,3}, flags={0,0,f.tankHere and 1 or 0},spawn_id={0,0,f.tankHere and 42 or 0}}
         end
         return {active=p.in_raid, name={"Aldren"}, pct_mana={-1}, group={3}, flags={0}}
+    end
+    function client.spawn(id)
+        if f.tankHere and id==42 then
+            return {id=id,name="Mira",incarnation=1,owner=0,npc=false,mercenary=false,corpse=false}
+        end
     end
     function client.eqstr(id, who, language, message)
         if id==6723 then return who.." tells "..language..", '"..message.."'" end
@@ -81,6 +86,7 @@ local function clientFixture(name)
         end
     end
     function mq.TLO.Me.NumGems() return 5 end
+    function mq.TLO.Me.Dead() return f.dead end
     function mq.TLO.Me.Gem(key)
         if type(key) == "string" then return function() return f.gem end end
         return {Beneficial=function() return key == f.gem and f.beneficial end,
@@ -89,7 +95,7 @@ local function clientFixture(name)
     end
     function mq.TLO.Me.SpellReady(key) return function() return key == f.gem and f.ready end end
     function mq.TLO.Spawn(query)
-        assert(query == "pc targetable =Thorne")
+        assert(query == "pc targetable =Thorne" or f.tankHere and query=="pc targetable =Mira")
         return {ID=function() return f.id end}
     end
     function mq.TLO.Target.ID() return f.observed or p.target_id end
@@ -112,6 +118,7 @@ local function clientFixture(name)
         files[file] = data
     end
     local modules = {engine=engine, mq=mq, hailstone=client, presets=engine.presets,
+        raid=dofile("lifeline/raid.lua"), control=dofile("lifeline/control.lua"),
         sync=dofile("lifeline/sync.lua"), alerts=dofile("lifeline/alerts.lua"), library=dofile("lifeline/library.lua")}
     local env = setmetatable({
         print=function() end,
@@ -819,6 +826,46 @@ test("manual pickup preserves cursor contents and refuses edited socials", funct
     a.refuse = false
     social.pickup(a,r)
     assert(a.placed == 0 and a.writes == 1)
+end)
+
+test("the full script separates visible calls from raid control through zoning",function()
+    local a,b=clientFixture("Aldren"),clientFixture()
+    for _,f in ipairs({a,b}) do f.addCustom() f.tankHere=true f.start() end
+    local c=engine.defaults("Aldren")
+    c.target,c.order="Thorne","Aldren, Liora"
+    assert(c.channel=="Raid" and c.follow and a.ui.act("save",c))
+    assert(a.ui.sync("send","Hidden UCS",a.ui.sync("view").id))
+    a.step(500)
+    b.listener("Aldren",a.frames[1],"lifeline")
+    local offer=assert(b.ui.sync("view").offer)
+    assert(b.ui.sync("accept",offer.ticket,{follow=true,live=true}))
+    a.listener("Liora",b.frames[1],"lifeline")
+    local token=a.ui.snapshot().token
+    local function now(f) return f.ui.sync("live") end
+    assert(a.ui.sync("permissions",now(a).token,{access="Coordinator",failover=true,allowTank=true,allowDelay=true}))
+    b.listener("Aldren",a.frames[2],"lifeline")
+    a.player.in_zone=false
+    a.step(500)
+    b.step(15500)
+    assert(now(b).canTank and now(b).failoverReason=="No contact")
+    assert(b.ui.sync("adjust",now(b).token,{field="target",value="Mira"}))
+    a.player.zone_id,a.player.in_zone=7,true
+    a.step(15500)
+    assert(a.frames[3]:match("^L1 %x+ H "))
+    b.listener("Aldren",a.frames[3],"lifeline")
+    assert(not now(b).canTank and b.frames[3]:match("^L1 %x+ R "))
+    a.listener("Liora",b.frames[3],"lifeline")
+    assert(now(a).target=="Mira" and a.ui.snapshot().token==token and #a.commands+#b.commands==0)
+    a.targetName="Mira"
+    a.ui.act("run") b.ui.act("run")
+    a.command("heal",token)
+    assert(#a.commands==3 and a.commands[1]=="/target id 42" and a.commands[2]=="/cast 4")
+    assert(a.commands[3]=="/rsay Healing Mira - Liora next in 3.0s")
+    b.listener("Aldren",a.frames[4],"lifeline")
+    assert(b.ui.snapshot().turn and #b.commands==0)
+    a.leader,b.leader=2,2
+    a.step(1000) b.step(1000)
+    assert(not now(a).active and not now(b).active and b.ui.snapshot().tank=="Thorne")
 end)
 
 print(count .. " host checks passed")

@@ -94,7 +94,7 @@ local function numbered(route)
     end
 end
 
-return function(engine,host,state,library)
+return function(engine,host,state,library,createLive)
     local me=host.me
     local hidden=engine.hidden
     local function validRoute(route)
@@ -104,6 +104,10 @@ return function(engine,host,state,library)
         return host.ucsStatus and host.ucsStatus()=="ready" and type(host.sendUcs)=="function" and host.canSend(hidden)
     end
     local sync={}
+    local live=createLive and createLive(engine,host,state)
+    function sync.liveReceive(sender,line)
+        if live then live.receive(sender,line) end
+    end
     local current,raw,digest,revision,board
     local sent,queue,offer,accepted,presetOffer
     local trusted,partial,latest="",{},{}
@@ -127,12 +131,14 @@ return function(engine,host,state,library)
         queue,partial=nil,{}
     end
     function sync.leave()
+        if live then live.suspend() end
         sync.cancel()
         dismiss()
         dismissPreset()
     end
     -- A room switch invalidates an old review even if the same leader shares the same plan there.
     function sync.ucsChanged()
+        if live then live.clear() end
         local hiddenPlan=state.config.channel==hidden
         if queue and (queue.route==hidden or (hiddenPlan and queue.kind=="P")) then queue=nil end
         for k,v in pairs(partial) do if v.route==hidden then partial[k]=nil end end
@@ -228,7 +234,8 @@ return function(engine,host,state,library)
             end
         end
         if not next(peers) then return report("Add other healers in Setup first.") end
-        if not sent or sent.raw~=raw or (route==hidden)~=(sent.route==hidden) then
+        if not sent or sent.raw~=raw or (route==hidden)~=(sent.route==hidden)
+            or (live and route==hidden and not live.owns(sent.version,digest) and live.eligible(me,current)) then
             sent={version=nextVersion(),status=peers,raw=raw}
         end
         sent.route=route
@@ -267,6 +274,7 @@ return function(engine,host,state,library)
         return true
     end
     function sync.pulse(verified)
+        if live and not verified and (state.liveActive or state.liveInvite) then live.pulse(queue~=nil) end
         if (offer and offer.expires<=host.now()) or (presetOffer and presetOffer.expires<=host.now()) then prune() end
         if not queue then return end
         refresh()
@@ -291,6 +299,9 @@ return function(engine,host,state,library)
             end
         elseif host.send(line)==false then sync.cancel() return end
         if #queue.lines==0 then
+            if live and queue.kind=="P" and queue.route==hidden and sent then
+                live.host(sent.version,digest,current)
+            end
             message=queue.kind=="T" and "Preset share requested. Ask the recipient to check Sync > Inbox." or
                 "Share requested. Check responses or resend if needed."
             queue=nil
@@ -306,6 +317,7 @@ return function(engine,host,state,library)
         if status=="Accepted" or status=="Ready" or status=="Declined" then
             if status=="Accepted" and previous=="Ready" then return end
             sent.status[sender:lower()]=status
+            if live and route==hidden and status=="Accepted" then live.ack(sender) end
             if state.alert and status=="Ready" and previous~="Ready" then
                 for _,value in pairs(sent.status) do if value~="Ready" then return end end
                 state.alert("ready")
@@ -352,13 +364,19 @@ return function(engine,host,state,library)
         local plan,title
         if kind=="T" then plan,title=decodePreset(engine,data,me)
         else plan=decode(engine,data,me) end
-        if not plan or (kind=="P" and not assigned(plan,me)) then return end
+        if not plan then return end
+        local raidPlan=kind=="P" and isHidden and live and live.eligible(sender,plan)
+        local observe=kind=="P" and not assigned(plan,me)
+        if observe and not raidPlan then return end
+        if raidPlan then live.supersede(sender,version) end
         local scoped=isHidden or plan.c.channel==hidden
         latest[key]={version=version,id=id,hidden=scoped}
         local ticket=key.."."..version.."."..id
         if scoped and host.ucsScope then ticket=ticket.."."..host.ucsScope end
         local item={sender=sender,version=version,id=id,route=route,ticket=ticket,
             config=plan.c,cycle=plan.cycle,warning=plan.warning,expires=host.now()+lifetime}
+        if observe then live.invite(item,plan) return end
+        item.live=raidPlan or false
         if kind=="T" then
             item.name=title
             presetOffer,state.presetInbox=item,sender
@@ -384,6 +402,10 @@ return function(engine,host,state,library)
         return true
     end
     function sync.action(action,value,extra)
+        if live and (action=="live" or action=="permissions" or action=="adjust" or action=="previewLive" or action=="observe"
+            or action=="leaveLive" or action=="refreshLive") then
+            return live.action(action,value,extra)
+        end
         if action=="view" then return view() end
         if action=="generate" then
             generated=generated+1
@@ -417,6 +439,7 @@ return function(engine,host,state,library)
         if action=="trust" then
             if value~="" and not name(value) then return report("Enter one coordinator name or clear the field.") end
             trusted,partial=value,{}
+            if live then live.trust(value) end
             if offer and not activeSender(offer.sender,offer.route) then dismiss() end
             if presetOffer and not activeSender(presetOffer.sender,presetOffer.route) then dismissPreset() end
             message=trusted=="" and "Listening to raid members and group chat." or "Listening only to "..trusted.."."
@@ -473,10 +496,16 @@ return function(engine,host,state,library)
         if (offer.route==hidden or offer.config.channel==hidden) and not hiddenReady() then
             return report("Enable Hidden UCS and wait for ready before accepting.")
         end
+        local follow,allowLive=extra==true,false
+        if type(extra)=="table" then follow,allowLive=extra.follow==true,extra.live==true end
+        if allowLive and (not offer.live or not live or not live.eligible(offer.sender,engine.parse(offer.config,me))) then
+            return report("Raid changed. Review membership before following live adjustments.")
+        end
         local c=offer.config
         c.groups,c.other=state.config.groups,state.config.other
-        c.follow,c.compact=extra==true,false
+        c.follow,c.compact=follow,false
         if not state.act("save",c) then return report("Save failed. The previous plan is still active.") end
+        if allowLive then live.accept(offer) end
         -- A locally chosen gem changes only this player's actions. ACK the coordinator's original proposal.
         accepted={sender=offer.sender,version=offer.version,id=offer.id,route=offer.route,
             raw=encode(engine.parse(c,me)),ticket=offer.ticket}

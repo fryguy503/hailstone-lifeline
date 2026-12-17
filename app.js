@@ -118,10 +118,22 @@ function lanes() {
   }).join("")}</div>`;
 }
 
+function liveStrip() {
+  if (sim.style.direct) return "";
+  const session = sim.live;
+  const hint = session ? session.history[0] || "Liora · " + session.rules.role
+    : "Tank swaps & delay · share in Sync first";
+  return `<div class="live-strip">
+    <button data-act="live" title="Review live raid controls">${icon("shield", 14)}Live</button>
+    <span class="${session ? "accent" : "dim"}">${sim.fallbackReason ? "Raid fallback · " + sim.fallbackReason + " · " : ""}${hint}</span>
+  </div>`;
+}
+
 function compactPanel() {
   const { style, plan, active, next } = sim;
   const current = sim.member(active);
   return `<section class="hud ${sim.mode === "missed" || sim.blocked ? "late" : ""} ${style.direct ? "solo" : ""}">
+    ${liveStrip()}
     ${lanes()}
     <div class="line">
       ${style.timed ? dial() : portrait(style.direct ? 8 : current.index, 50)}
@@ -130,7 +142,7 @@ function compactPanel() {
           <h2>${style.callsOnly ? style.name : sim.localSpell(active)}</h2>${transport()}
         </div>
         <div class="target">${icon(style.ownGroup ? "users" : "shield", 15)}<b>${sim.target}</b>
-          <span>·</span> ${style.timed ? fmt(sim.gap(sim.scheduled)) + " gap" : style.callsOnly ? "Call only" : style.name}
+          <span>·</span> ${style.timed ? fmt(sim.gap(sim.scheduled, active)) + " gap" : style.callsOnly ? "Call only" : style.name}
         </div>
         <div class="handoff">${style.timed ? portrait(current.index, 23) : ""}<b class="accent">${active}${current.index ? "" : " (You)"}</b>
           ${style.direct ? "· " + current.status : icon("arrow",15) + next}
@@ -147,7 +159,7 @@ function chain() {
   const overview = `<div class="overview">
     <div class="spell">${portrait(8, 46)}<div><h2>${style.callsOnly ? style.name : sim.localSpell(sim.active)}</h2>
       <div class="target">${icon(style.ownGroup ? "users" : "shield", 15)}${style.current || style.ownGroup ? "" : "Target "}<b>${sim.target}</b></div></div></div>
-    <div class="metric">${style.timed ? `<span>${plan.style === "stagger" ? "Next gap" : "Interval"}</span><b>${icon("clock")}${fmt(sim.gap(sim.scheduled))}</b>`
+    <div class="metric">${style.timed ? `<span>${plan.style === "stagger" ? "Next gap" : "Interval"}</span><b>${icon("clock")}${fmt(sim.gap(sim.scheduled, sim.active))}</b>`
       : `<span>Mode</span><b>${style.callsOnly ? "Call only" : "On demand"}</b>`}</div>
     <div class="metric"><span>${style.direct ? "SOS channel" : "Channel"}</span><b>${icon("chat")}${sim.callLabel(sim.active)}</b></div>
     ${transport()}
@@ -166,7 +178,7 @@ function chain() {
       ${buttons()}
     </section>
   </div>`;
-  return `${overview}${lanes()}<div class="split">
+  return `${overview}${liveStrip()}${lanes()}<div class="split">
     ${rotation()}
     <section class="countdown ${sim.mode === "missed" || sim.blocked ? "late" : ""}">
       ${style.timed ? dial() : `<div class="dial relay">${portrait(active.index, 70)}<b>${sim.blocked ? "Unavailable" : "Call only"}</b></div>`}
@@ -217,7 +229,8 @@ function sync() {
   const { recipients, plan, revision } = sim;
   const hidden = route === Lifeline.ucs;
   const listeners = sim.people.filter(p => sim.ucsReady(p.name)).length;
-  const blocked = hidden && (!sim.ucsReady("Liora") || !recipients.some(name => name !== "Liora" && sim.ucsReady(name)));
+  const blocked = hidden && (!sim.ucsReady("Liora") ||
+    !recipients.some(name => name !== "Liora" && sim.ucsReady(name)));
   const direct = sim.style.direct;
   const ready = recipients.filter(name => sim.syncStatus(name) === "Ready").length;
   const stale = recipients.some(name => sim.syncStatus(name) === "Needs update");
@@ -231,7 +244,7 @@ function sync() {
     const slot = backup && accepted ? p.offer.slot : name;
     const action = accepted ? "builder" : "offer";
     const label = accepted ? "Hotkeys" : "Review";
-    const next = direct ? sim.localSpell(name) : backup && !accepted ? "Choose on review" : sim.after(slot) + (sim.style.timed ? " · " + fmt(sim.gap(slot)) : "");
+    const next = direct ? sim.localSpell(name) : backup && !accepted ? "Choose on review" : sim.after(slot) + (sim.style.timed ? " · " + fmt(sim.gap(slot, name)) : "");
     return `<div class="sync-row ${backup ? "reserve-row" : ""}" data-recipient="${name}">
       ${who(p)}
       <span class="assignment-name ${p.role}">${direct ? sim.target : backup ? "Backup" + (accepted ? " · " + slot : "") : position(name) + " · " + sim.targetFor(name)}</span>
@@ -260,6 +273,7 @@ function sync() {
       <p class="sync-hint">${icon(stale ? "loop" : "chat", 15)}<span>${blocked
         ? sim.ucsStatus === "no raid" ? "Join a raid or choose a different UCS channel."
         : sim.ucsStatus === "not joined" ? "Join the named channel first. Check UCS channel to simulate membership."
+        : sim.live?.lostAt != null ? "Waiting for Liora to reconnect. Check Live controls → Raid."
         : "Enable Hidden UCS for Liora and another assigned healer before sending."
         : stale
         ? "Plan changed. Redistribute to request a new review. Old buttons stay disabled."
@@ -272,6 +286,7 @@ function sync() {
         <span>${sim.ucsMode} · <b>${sim.ucsAudience || "Waiting for a raid leader"}</b></span>
         <small class="${sim.ucsStatus === "ready" ? "good" : "warn"}">${sim.ucsStatus === "ready" ? listeners + " listening" : sim.ucsStatus}</small>
         <button data-act="ucs" aria-label="Hidden UCS settings">UCS channel</button>
+        ${direct ? "" : '<button data-act="live-permissions">Live controls</button>'}
       </div>
     </div>
   </section>`;
@@ -299,6 +314,9 @@ function reviewOffer(name) {
     ${sim.style.callsOnly ? "" : `<label>Local spell<select id="local-spell">${options(Lifeline.spellsFor(sim.plan.style), sim.plan.spell)}</select></label>`}
     <div class="slot-info"></div>
     <div class="offer-preview"></div>
+    ${p.index && p.offer.session && sim.live?.id === p.offer.session
+      ? `<label class="check"><input id="follow-live" type="checkbox" checked>Follow live changes</label>
+        <p>Trust ${sim.live.coordinator} and authorized raid members to change tanks and delay for this session. You still press each cast.</p>` : ""}
     <p>Accept to build buttons locally. You'll review each save and place it yourself. ${!p.index ? "" :
       route === Lifeline.ucs ? "Your reply uses the shared mock UCS channel." : "Your reply goes to Liora by tell."}</p>`, "Accept plan");
   const slot = () => $("#cover-slot")?.value || name;
@@ -306,12 +324,13 @@ function reviewOffer(name) {
   const number = () => sim.joined ? Number($("#local-number").value) : undefined;
   function preview() {
     const turn = slot();
-    $(".slot-info").textContent = sim.style.direct ? "On demand · " + sim.target : position(turn) + " · " + sim.targetFor(turn) + " → " + sim.after(turn)
-      + (sim.style.timed ? " in " + fmt(sim.gap(turn)) : "");
-    $(".offer-preview").innerHTML = codePreview(sim.draft(name, "heal", turn, spell(), number()));
+    const liveOwner = sim.live && (!p.index || $("#follow-live")?.checked) ? sim.live.coordinator : null;
+    $(".slot-info").textContent = sim.style.direct ? "On demand · " + sim.target : position(turn) + " · " + sim.targetFor(turn, liveOwner) + " → " + sim.after(turn)
+      + (sim.style.timed ? " in " + fmt(sim.gap(turn, liveOwner)) : "");
+    $(".offer-preview").innerHTML = codePreview(sim.draft(name, "heal", turn, spell(), number(), liveOwner));
   }
   function reply(decision) {
-    if (!sim.respond(name, revision, decision, spell(), slot(), number()))
+    if (!sim.respond(name, revision, decision, spell(), slot(), number(), !!$("#follow-live")?.checked))
       sim.log(route === Lifeline.ucs || sim.plan.channel === Lifeline.ucs
         ? "Check mock UCS settings for Liora and " + name + "." : "Offer changed. Review the latest plan.", "warn");
     else if (decision === "Accepted") openBuilder(name);
@@ -336,7 +355,7 @@ function plainProfile(slot) {
     p.plain = { revision: sim.revision, gem: 0, number: sim.callNumber(owner), slots: {} };
   }
   const profile = p.plain;
-  profile.slots[slot] ??= { target: sim.targetFor(slot), next: sim.after(slot) };
+  profile.slots[slot] ??= { target: sim.targetFor(slot, null), next: sim.after(slot) };
   return { ...profile, ...profile.slots[slot] };
 }
 
@@ -432,7 +451,7 @@ function hotbuttons() {
       ${choices}
       <div class="preview">
         <div class="line">${who(p)} ${icon("arrow")}${destination}</div>
-        ${codePreview(item)}
+        ${effectivePreview(item)}
         <div class="line"><span>${sim.free(owner) < 0 ? "No free social slots" : "Empty social #" + (sim.free(owner) + 1)}</span>
           <button data-act="review" class="primary" ${sim.free(owner) < 0 ? "disabled" : ""}>${icon("save")}Review &amp; save</button></div>
       </div>
@@ -489,7 +508,9 @@ function drawTime() {
   if ($("#mini").textContent !== text) $("#mini").textContent = text;
 }
 
+let displayedFallback;
 function render() {
+  displayedFallback = sim.fallbackReason;
   // Keep the keyboard on the same control when a turn or a selection redraws the window.
   const focus = document.activeElement;
   const selector = focus.dataset.act ? `[data-act="${focus.dataset.act}"]`
@@ -527,6 +548,151 @@ function show(title, html, submit = "") {
       <button type="submit" class="primary">${submit}</button></div>` : ""}
     </form>`;
   modal.showModal();
+}
+
+function liveControls(section = "tank", actor = "Liora") {
+  const session = sim.live;
+  if (!session) {
+    show("Live raid controls", `<h3>Switch tanks or adjust timing during a rotation</h3>
+      <p>Join a raid, then distribute hotkeys via Hidden UCS. Liora coordinates the session. No updates are sent through public chat.</p>
+      <p>Healers can follow changes when accepting the plan. Every cast still needs a press.</p>
+      <button type="button" class="primary" data-act="distribution">${icon("share")}Open distribution</button>`);
+    return;
+  }
+  const {coordinator, current, rules, applied} = session;
+  const gaps = sim.liveGaps();
+  const first = gaps[0];
+  const alternate = sim.plan.style === "alternate";
+  const listening = applied.has(actor);
+  const assigned = sim.recipients.includes(actor);
+  const denied = section !== "raid" && sim.liveDenied(actor, section);
+  const rulesText = rules.role + (rules.delegates.length ? " · " + rules.delegates.join(", ") : "");
+  const sections = {tank: "Tank", delay: "Delay", permissions: "Permissions", raid: "Raid"};
+  const check = (id, title, checked, value = "") => `<label class="check">
+    <input type="checkbox" name="${id}" value="${value}" ${checked ? "checked" : ""}>${title}</label>`;
+  const fallbackText = () => sim.fallbackReason ? "Raid fallback active · " + sim.fallbackReason
+    : sim.contactGraceLeft ? "Normal access · " + Math.ceil(sim.contactGraceLeft / 1000) + "s until raid fallback"
+    : "Normal access · fallback armed";
+  const header = `<div class="live-summary">
+    <div class="live-meta"><b>${coordinator} · Coordinator</b><span>${sim.ucsAudience}</span></div>
+    <h3>${current.target}${alternate ? " / " + current.second : ""} · ${sim.style.timed ? fmt(first) + " first gap" : "Call only"}</h3>
+    <p>${rulesText}</p>
+    ${rules.fallback ? `<p id="fallback-state" class="accent">${fallbackText()}</p>` : ""}
+    ${session.history.length ? `<details><summary class="accent">Last change #${session.seq} · ${session.history[0]}</summary>
+      ${session.history.slice(1).map((entry, i) => `<p>#${session.seq - i - 1} · ${entry}</p>`).join("") || "<p>No earlier changes.</p>"}</details>` : ""}
+  </div>`;
+  let controls;
+  if (section === "tank") {
+    const choices = Lifeline.tanks.filter(name =>
+      sim.health.get(name) === "Alive" && name !== current.target && name !== current.second);
+    controls = `${alternate ? `<label>Tank slot<select name="slot">
+        <option value="target">First tank · ${current.target}</option>
+        <option value="second">Second tank · ${current.second}</option></select></label>` : ""}
+      <label>Living raid tank<select name="tank" required><option value="">Choose replacement…</option>
+        ${options(choices)}</select></label>
+      <p>${choices.length ? "Changes the target on each follower’s next press. This won’t redirect a cast in progress." : "No replacements available. Check the raid roster."}</p>`;
+  } else if (section === "delay") {
+    controls = `<label>First gap (seconds)<input type="number" name="seconds" value="${first.toFixed(1)}" min="0.5" max="60" step="0.1" required></label>
+      <p>From 0.5 to 60 seconds in tenths. Every gap shifts by the same amount starting at the next handoff. The current timer and turn stay in place.</p>
+      ${sim.plan.gaps ? `<p class="accent">Current gaps · ${gaps.map(fmt).join(" / ")}</p>` : ""}`;
+  } else if (section === "permissions") {
+    controls = `<label>Who can adjust<select name="role">${options(Lifeline.liveRoles, rules.role)}</select></label>
+      <div id="delegates" ${rules.role === "Named delegates" ? "" : "hidden"}>
+        <p>Choose up to three raid members.</p>
+        <div class="delegate-list">${sim.raidNames.filter(name => name !== coordinator)
+          .map(name => check("delegate", name, rules.delegates.includes(name), name)).join("")}</div>
+      </div>
+      ${check("fallback", "Allow any raid member during coordinator downtime", rules.fallback)}
+      <p>Confirmed death or linkdead status grants access immediately. Zoning or disconnecting requires 15 seconds without contact. Normal access returns on reconnect.</p>
+      ${check("tank", "Allow tank swaps", rules.tank)}
+      ${check("delay", "Allow delay changes", rules.delay)}
+      <p>Only the coordinator can change permissions. Unknown health or another zone alone never enables fallback.</p>`;
+  } else {
+    const eligible = !assigned || ["Ready", "Accepted"].includes(sim.syncStatus(actor));
+    controls = `<div class="live-summary">
+      <h3>${actor} · ${actor === coordinator ? "Coordinator" : !listening ? "Not following" : assigned ? "Following" : "Observer"}</h3>
+      <p>${assigned ? "Following updates your session’s tank and timing. Your saved plan stays unchanged." : "Observe and help when authorized. Your own plan and buttons stay unchanged."}</p>
+      ${actor === coordinator ? '<button type="button" id="end-session">End session…</button>' : !eligible ? '<button type="button" data-act="distribution">Review hotkey offers</button>' :
+        `<button type="button" id="membership">${listening ? "Leave session" : assigned ? "Follow live changes" : "Join as observer"}</button>`}
+      ${listening && applied.get(actor) !== current ? '<button type="button" id="refresh-session">Refresh live changes</button>' : ""}
+      </div>
+      <h3>Simulate raid health</h3>
+      <div class="fields">${[coordinator, ...Lifeline.tanks].map(name => `<label>${name} health
+        <select data-health="${name}">${options(name === coordinator ? Lifeline.coordinatorStates : Lifeline.health, sim.health.get(name))}</select></label>`).join("")}</div>
+      <p>Try Zoning or Disconnected for 15 seconds, then choose Alive to restore normal access. Enable fallback in Permissions first.</p>`;
+  }
+  show("Live raid controls", `${header}
+    <label>Simulate as<select id="actor">${options(sim.raidNames, actor)}</select></label>
+    <div class="live-tabs">${Object.entries(sections).map(([key, name]) =>
+      `<button type="button" data-live="${key}" aria-pressed="${section === key}">${name}</button>`).join("")}</div>
+    <fieldset class="live-fields" ${denied ? "disabled" : ""}>${controls}</fieldset>
+    <p class="warn" role="alert">${denied || ""}</p>`, denied || section === "raid" ? "" : "Review change");
+  const form = $("dialog form");
+  const fields = form.elements;
+  const error = message => { $("dialog [role=alert]").textContent = message; };
+  if (rules.fallback && !sim.fallbackReason && sim.contactGraceLeft) {
+    const update = () => {
+      if (!modal.open || !form.isConnected || sim.live !== session) return;
+      $("#fallback-state").textContent = fallbackText();
+      if (sim.contactGraceLeft) setTimeout(update, Math.min(1000, sim.contactGraceLeft));
+      else if (denied) liveControls(section, actor);
+    };
+    update();
+  }
+  form.onclick = ({target}) => {
+    if (target.dataset.live) liveControls(target.dataset.live, actor);
+    if (target.id === "end-session") return confirmReview(sim.reviewLive(actor, "end"));
+    if (target.id === "membership" || target.id === "refresh-session") {
+      if (!sim.followLive(actor, !listening || target.id === "refresh-session")) return error("Check your Hidden UCS connection and accepted plan.");
+      render();
+      liveControls(section, actor);
+    }
+  };
+  form.onchange = ({target}) => {
+    if (target.id === "actor") return liveControls(section, target.value);
+    if (target.name === "role") $("#delegates").hidden = target.value !== "Named delegates";
+    if (target.dataset.health) {
+      sim.setHealth(target.dataset.health, target.value);
+      render();
+      liveControls(section, actor);
+    }
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (denied || section === "raid") return;
+    const input = section === "tank" ? {slot: fields.slot?.value || "target", name: fields.tank.value}
+      : section === "delay" ? Number(fields.seconds.value) : {
+        role: fields.role.value, delegates: new FormData(form).getAll("delegate"),
+        fallback: fields.fallback.checked, tank: fields.tank.checked, delay: fields.delay.checked
+      };
+    confirmReview(sim.reviewLive(actor, section, input));
+  };
+  function confirmReview(review) {
+    if (review.error) return error(review.error);
+    const input = review.value;
+    const permissions = review.kind !== "permissions" ? "" : `<p>Tank swaps ${input.tank ? "on" : "off"} · Delay ${input.delay ? "on" : "off"} · Downtime fallback ${input.fallback ? "on" : "off"}</p>`;
+    const cycle = values => sim.clocks.map((_, lane) =>
+      fmt(values.reduce((sum, value, i) => sum + (sim.laneOf(sim.order[i]) === lane ? value : 0), 0))).join(" / ");
+    const timing = review.gaps ? `<p>Cycle · ${cycle(gaps)} → ${cycle(review.gaps)}</p>
+      <p>New gaps · ${review.gaps.map(fmt).join(" / ")}</p>
+      ${sim.plan.style === "continuous" && input < sim.plan.interval
+        ? '<p class="warn">Faster than the no-downtime cycle. Healers may still be recovering.</p>' : ""}` : "";
+    show("Review live change", `${header}<h3>${review.summary}</h3>${permissions}${timing}
+      <p>${actor} sends this change to session followers over Hidden UCS. Your saved plan and buttons stay intact. No spell is cast.</p>
+      ${review.notice ? `<div class="live-notice">
+        <label class="check"><input id="announce" type="checkbox" checked>Announce to ${sim.joined ? "@" + sim.plan.channelName : "Raid"}</label>
+        <p>Also post one visible message for players without Lifeline.</p>
+        <code class="snippet">${escapeText(review.notice)}</code>
+      </div>` : ""}
+      <p class="warn" role="alert"></p>`, "Confirm change");
+    $("dialog form").onsubmit = e => {
+      e.preventDefault();
+      const problem = sim.applyLive(review, !!$("#announce")?.checked);
+      if (problem) return error(problem);
+      modal.close();
+      render();
+    };
+  }
 }
 
 function mockUcsSettings() {
@@ -609,7 +775,8 @@ function mockUcsSettings() {
 function reviewHiddenDistribution() {
   const selected = sim.recipients.filter(name => sim.ucsReady(name));
   show("Share via Hidden UCS", `<p>${sim.ucsMode} · <b>${sim.ucsAudience}</b></p><p>Simulated recipients · ${selected.join(", ")}</p>
-    <p>This shares the plan with all mock listeners. Only assigned healers get an offer. Replies use the same shared channel.</p>
+    <p>This shares the plan with all mock listeners. Only assigned healers get a hotkey offer. Replies use the same shared channel.</p>
+    ${sim.style.direct || !sim.raidLeader ? "" : "<p>Liora coordinates live tank swaps and delay over Hidden UCS. Healers can opt out. Other raid members may join as observers.</p>"}
     <p>Rotation calls still use <b>${sim.plan.channel}</b>. No messages leave this browser.</p>`, "Confirm send");
   $("dialog form").onsubmit = event => {
     event.preventDefault();
@@ -746,9 +913,9 @@ function callsChoices({plan, order}) {
   const style = Lifeline.styles[plan.style];
   const channels = style.direct ? Lifeline.channels : [...Lifeline.channels.filter(c => !style.callsOnly || c !== "Silent"), "Tell next", Lifeline.ucs];
   const summaries = {
-    Raid: "Everyone in your raid can see these messages.",
+    Raid: "Everyone in your raid can see /rsay calls. Sync and live changes use a separate channel.",
     Group: "Only your group sees these messages.",
-    "Joined channel": "Join on each character with /join. Check your local channel number with /list.",
+    "Joined channel": "Use an existing channel for visible calls. Check its name and local number with /list on each character.",
     "Tell next": "Only the next healer receives the call.",
     [Lifeline.ucs]: "Handoffs use the UCS channel in Sync. Each healer must be listening. No chat command is sent.",
     Silent: "Keep the display local. No chat, including emergency calls."
@@ -1166,10 +1333,16 @@ function finishEdit() {
   render();
 }
 
+function effectivePreview(item) {
+  if (!sim.live?.applied.has(item.owner)) return codePreview(item);
+  const live = sim.draft(item.owner, item.type, item.slot, undefined, undefined, item.owner);
+  return codePreview(live) + "<p>Live target and delay apply on press. Saved labels and plain socials stay unchanged.</p>";
+}
+
 function reviewButton() {
   const review = { item: draft(), slot: sim.free(owner) };
   show("Review hotbutton", `<div class="line">${who(sim.member(owner))}<b>${review.item.label}</b></div>
-    ${codePreview(review.item)}
+    ${effectivePreview(review.item)}
     <p>Save to ${owner}’s empty social <b>#${review.slot+1}</b>? You’ll choose a hotbar slot next. Saving won’t run these commands.</p>
     <label class="check"><input type="checkbox" required> I reviewed the simulated commands.</label>`, "Save social");
   $("form").onsubmit = event => {
@@ -1189,6 +1362,8 @@ function help() {
     <p>Open the bell for optional Sentinel alerts. Preview a healer’s cues, backup and emergency calls, new hotkey offers or readiness replies. No sound plays here.</p>
     <p>Drag rows while stopped or use Edit chain. Each healer’s offset is measured from the first cast. Start gives the lead one interval. You play every healer. Cast or skip to pass the turn.</p>
     <p>At zero, the chain waits. Cast late, let the backup cover one turn, or skip. Use a status menu to simulate downtime. An emergency call only adds a chat request to History.</p>
+    <h3>Live raid changes</h3>
+    <p>Share hotkeys via Hidden UCS and accept as a healer to follow Liora. Open Live to review a tank swap or new delay. In Raid, try another member or simulate coordinator downtime. Permissions controls who can help. Every cast still needs a press.</p>
     <h3>Hotbuttons</h3>
     <p>Choose Plain social for manual Commands text where the server allows ordinary socials. Select your own gem and verify the target before pressing. Rebuild each social after changes. There is no script, timer or live sync in a plain social.</p>
     <p>In Sync, choose a route and distribute a plan. Review as each healer, choose a local spell and accept or decline. Mark ready when using the display or after placing a button. Plan edits require a fresh review. All messages stay in this rehearsal.</p>
@@ -1231,6 +1406,13 @@ function action(id) {
       $("#plain-text").focus();
       return $("#plain-text").select();
     case "ucs": return mockUcsSettings();
+    case "live": return liveControls(value);
+    case "distribution":
+      modal.close();
+      compact = false;
+      tab = "sync";
+      route = Lifeline.ucs;
+      break;
     case "distribute":
       if (route === Lifeline.ucs) return reviewHiddenDistribution();
       sim.distribute(route);
@@ -1374,6 +1556,7 @@ render();
 if (location.hash === "#sentinel") alertSettings();
 if (["#setup", "#presets"].includes(location.hash)) settings(location.hash === "#presets");
 setInterval(() => {
+  if (sim.fallbackReason !== displayedFallback) render();
   if (!sim.clocks.some(clock => clock.mode === "running")) {
     if (displayedNotice) drawNotice();
     return;

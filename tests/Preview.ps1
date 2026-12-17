@@ -4,7 +4,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $ClientDir,
-    [ValidateSet('full', 'compact', 'hotkeys', 'setup', 'team', 'plan', 'presets', 'spot', 'sync', 'review', 'continuous', 'alerts')][string] $Mode = 'full',
+    [ValidateSet('full', 'compact', 'hotkeys', 'setup', 'team', 'plan', 'presets', 'spot', 'sync', 'review', 'continuous', 'alerts', 'tank', 'delay', 'permissions')][string] $Mode = 'full',
     [Parameter(Mandatory)][string] $GameDir,
     [ValidatePattern('^[a-zA-Z0-9_]+$')][string] $Zone = 'qeytoqrg'
 )
@@ -42,7 +42,7 @@ foreach ($file in 'hailstone.exe', 'SDL3.dll', 'zlib1.dll',
 Get-ChildItem -LiteralPath (Join-Path $client 'shaders') -File -Filter '*.spv' |
     Copy-Item -Destination (Join-Path $stage 'shaders')
 foreach ($file in 'lifeline/ui/modern/lib/view.lua', 'lifeline/ui/modern/lib/social.lua', 'lifeline/ui/modern/lib/sharing.lua',
-                  'lifeline/ui/modern/lib/setup.lua', 'lifeline/library.lua',
+                  'lifeline/ui/modern/lib/setup.lua', 'lifeline/ui/modern/lib/live.lua', 'lifeline/library.lua', 'lifeline/control.lua',
                   'lifeline/engine.lua', 'lifeline/presets.lua', 'lifeline/sync.lua', 'tests/fixture.lua') {
     Copy-Item -LiteralPath (Join-Path $root $file) -Destination $lib
 }

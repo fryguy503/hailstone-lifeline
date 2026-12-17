@@ -302,3 +302,204 @@ draw("3   Timing & calls")
 assert(choices["@"..first] and not choices["@Healers2"] and choices["@HSAddons"])
 assert(calls==5 and casts==1 and #frames==2)
 print("Modern channel selection, draft generation, manual membership and hidden route filtering passed")
+
+-- Script-level tests exercise live delivery between clients. Here the bridge records
+-- only what the player actually confirms in the shipped Modern window.
+local live={
+    active=true,coordinator="Liora",role="Coordinator",token="session1",target="Thorne",second="Vera",noticeRoute="Raid",
+    timed=true,delay=3,baseDelay=3,canManage=true,canTank=true,canDelay=true,capable=true,
+    preset="Staggered CCH",count=4,cycle=12,minGap=1,maxGap=5,warning="Review the spell timing",
+    access="Coordinator",delegates="",failover=false,allowTank=true,allowDelay=true,
+    message="Live for this raid",last="Mira changed tank",
+    history={"Mira changed tank","Brom changed timing","Liora changed permissions","Started by Liora"}
+}
+local requests,contents={},{}
+local offered,comboId,comboValue
+local labels={}
+function ui.TextColored(_,_,_,_,value) contents[#contents+1]=value end
+function ui.TextWrapped(value) contents[#contents+1]=value end
+function ui.BeginCombo(id) return id==comboId end
+function ui.Selectable(value)
+    labels[value]=true
+    if value==comboValue then comboId=nil return true end
+end
+local function choose(id,label)
+    comboId,comboValue,labels="##"..id,label,{}
+    draw()
+    assert(not comboId,"Missing option "..label)
+end
+local function shown(substring)
+    return table.concat(contents," "):find(substring,1,true)
+end
+local function latest(action)
+    local last=requests[#requests]
+    assert(last and last.action==action,"Expected "..action)
+    return last.value
+end
+function state.sync(action,key,value)
+    if action=="live" then return live end
+    if action=="previewLive" then return "/rsay Reviewed "..value.field end
+    if action=="view" then
+        local v=sync.action("view")
+        v.offer=offered
+        return v
+    end
+    if action=="accept" then
+        assert(key==offered.ticket)
+        offered,state.inbox=nil,nil
+    elseif action=="observe" then assert(key==live.invitation.ticket)
+    elseif action~="send" then assert(key==live.token,"Stale action sent to the bridge") end
+    requests[#requests+1]={action=action,key=key,value=value}
+    return true
+end
+state.roster={}
+for _,name in ipairs({"Liora","Thorne","Vera","Brom","Mira","Orin","Aldren"}) do
+    state.roster[name:lower()]={name=name,present=true,mana=60}
+end
+state.roster.orin.dead=true
+state.roster.aldren.present=false
+state.current,state.liveActive="Mira",true
+host.ucsMode,host.ucsAudience,host.ucsEnabled="Auto raid","LLRaid12345678",true
+local original=state.snapshot()
+draw("Chain")
+draw("Compact")
+draw("Live")
+assert(not state.snapshot().compact and #requests==0)
+contents={}
+draw("Use my target")
+local _,latestCount=table.concat(contents," "):gsub("Mira changed tank","")
+assert(latestCount==1 and shown("Started by Liora") and shown("EDIT ACCESS") and shown("Coordinator only"))
+draw("Review change")
+draw("Cancel")
+assert(#requests==0 and shown("REVIEW LIVE CHANGE"))
+draw("Review change")
+live.token="session2"
+contents={}
+draw()
+assert(shown("Session changed") and not shown("REVIEW LIVE CHANGE"))
+draw("Second tank")
+choose("liveTank","Brom")
+assert(not labels.Orin and not labels.Aldren and not labels.Thorne and not labels.Vera)
+draw("Review change")
+state.roster.brom.dead=true
+draw("Confirm change") -- disabled while the candidate is unavailable
+assert(#requests==0)
+draw("Cancel")
+state.roster.brom.dead=false
+draw("Use my target")
+draw("Review change")
+draw("Confirm change")
+assert(#requests==1 and latest("adjust").field=="second" and latest("adjust").value=="Mira")
+assert(latest("adjust").announce and latest("adjust").reviewed=="/rsay Reviewed second")
+draw("Delay")
+inputs={["##liveSeconds"]="2.34"}
+draw("Review change")
+inputs={["##liveSeconds"]="1."}
+draw("Review change")
+inputs={["##liveSeconds"]="2.4"}
+draw("Review change")
+assert(#requests==1 and shown("Every gap must stay") and shown("Review the spell timing"))
+inputs={["##liveSeconds"]="59"}
+draw("Review change")
+assert(#requests==1)
+live.preset,live.minGap,live.maxGap,live.baseDelay="No downtime CCH",2.999,3.001,3.001
+inputs={["##liveSeconds"]="2.4"}
+draw("Review change")
+draw("Announce to Raid")
+contents={}
+draw("Confirm change")
+assert(shown("2.399s to 2.401s") and shown("12s to 9.6s") and shown("overrides the no-downtime cycle"))
+inputs={}
+assert(#requests==2 and latest("adjust").field=="delay" and latest("adjust").value==2.4)
+assert(not latest("adjust").announce)
+draw("Refresh")
+assert(#requests==3 and requests[3].action=="refreshLive")
+print("Modern Live opens separately, reviews both tanks and delay, rejects stale or invalid changes and refreshes")
+
+draw("Permissions")
+choose("liveAccess","Named delegates")
+inputs={["##liveDelegates"]="Mira, Liora"}
+draw("Review permissions")
+inputs={["##liveDelegates"]="Mira, Brom"}
+draw("Allow any raid member during coordinator downtime")
+draw("Allow delay changes")
+draw("Review permissions")
+assert(#requests==3)
+draw("Confirm permissions")
+local sentPolicy=latest("permissions")
+assert(sentPolicy.access=="Delegates" and sentPolicy.delegates=="Mira, Brom" and sentPolicy.failover)
+assert(sentPolicy.allowTank and not sentPolicy.allowDelay)
+inputs={}
+choose("liveAccess","Any raid member")
+draw("Review permissions")
+draw("Confirm permissions")
+assert(latest("permissions").access=="Everyone" and not latest("permissions").failover)
+live.token,live.role,live.canManage,live.canTank,live.canDelay="session3","Member",false,false,false
+live.failover=true
+contents={}
+draw("Permissions")
+assert(shown("Only the connected coordinator") and shown("15s without contact") and not shown("Raid fallback"))
+live.grace=7
+draw()
+assert(shown("Fallback in 7s"))
+live.grace=nil
+live.dead=true
+draw()
+assert(shown("Raid fallback   /   Dead"))
+live.dead=false
+for _,reason in ipairs({"Linkdead","No contact"}) do
+    live.failoverReason=reason
+    contents={}
+    draw()
+    assert(shown("Raid fallback   /   "..reason))
+end
+live.failoverReason=nil
+contents={}
+draw()
+assert(not shown("Raid fallback"))
+draw("Leave live")
+draw("Confirm leave")
+assert(#requests==6 and requests[6].action=="leaveLive")
+state.liveActive,state.liveInvite=false,"Mira"
+live={active=false,capable=true,invitation={sender="Mira",target="Thorne",ticket="observer1"}}
+local configured=state
+state=engine.new(host)
+state.sync,state.liveInvite=configured.sync,"Mira"
+assert(not state.snapshot().configured)
+draw("Live!")
+assert(#requests==6)
+draw("Join as observer")
+assert(#requests==7 and requests[7].action=="observe")
+state=configured
+state.liveInvite=nil
+print("Modern permissions, explicit observer invitation, coordinator downtime fallback and safe exit passed")
+
+env.dofile("lifeline.lua")
+draw("Sync")
+draw("Distribute")
+local shareLabel=sync.action("view").version and "Redistribute hotkeys" or "Distribute hotkeys"
+draw(shareLabel)
+joining=true
+draw(shareLabel) -- refused, and must not become a visible distribution
+assert(#requests==7)
+joining=false
+draw(shareLabel)
+draw("Confirm send")
+assert(#requests==8 and requests[8].action=="send" and requests[8].key=="Hidden UCS")
+local function showOffer(ticket)
+    local c=engine.defaults("Liora")
+    c.target,c.order="Thorne","Liora, Aldren"
+    state.inbox="Aldren"
+    offered={sender="Aldren",ticket=ticket,id="00000001",live=true,route="Hidden UCS",
+        config=c,cycle=6,spell=c.spell,slot={role="#1",target=c.target,next="Aldren",offset=0},drafts={}}
+    draw("Sync   (1)")
+end
+showOffer("offerA")
+draw("Follow live changes")
+draw("Accept plan")
+assert(latest("accept").live==false)
+showOffer("offerB")
+draw("Accept plan")
+assert(latest("accept").live==true)
+assert(calls==5 and casts==1 and #frames==2 and state.snapshot().token==original.token)
+print("Modern distribution uses quiet UCS by default and exposes independent live consent on each offer")
