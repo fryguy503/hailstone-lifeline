@@ -1,0 +1,66 @@
+local mq = require("mq")
+local client = require("hailstone")
+local engine = require("engine")
+engine.presets = require("presets")
+local link = require("sync")
+local notifications = require("alerts")
+local connect = require("host")
+
+local function inZone()
+    local p = client.player()
+    return p and p.in_zone and p.spawn_id > 0 and p.name ~= ""
+end
+while not inZone() do mq.delay(200) end
+
+local host = connect(mq,client,engine)
+local state = engine.new(host,host.load())
+local alerts = notifications(mq,host)
+state.alert = alerts.emit
+local sync = link(engine,host,state)
+host.refresh(state)
+host.listen(state,sync)
+
+client.ui_function("snapshot",state.snapshot)
+client.ui_function("draft",state.draft)
+client.ui_function("act",state.act)
+client.ui_function("sync",sync.action)
+client.ui_function("alerts",alerts.action)
+client.ui_function("preset",engine.presets.apply)
+client.ui_function("timing",host.timing)
+client.ui_function("room",host.room)
+client.ui_function("schedule",function(c)
+    local p, why=engine.parse(c,host.me)
+    if not p then return {error=why} end
+    return {gap=p.gaps[1],cycle=p.cycle,count=#p.order,lane=p.lane}
+end)
+client.menu("Lifeline","/lifeline")
+mq.bind("/lifeline",function(verb, token)
+    verb = (verb or ""):lower()
+    if verb == "" then state.act("toggle")
+    elseif verb == "compact" or verb == "full" or verb == "stop" or verb=="sync" or verb=="alerts" then state.act(verb)
+    elseif verb == "heal" or verb == "skip" or verb == "sos" then
+        local result = state.act(verb,token)
+        if result then print("Lifeline: " .. result) end
+    else print("Lifeline: /lifeline [full | compact | sync | alerts | stop]. Create actions in Hotbuttons.") end
+end)
+
+local refresh = 0
+while true do
+    local p = host.present()
+    if p then
+        if state.zone ~= p.zone_id then sync.leave() alerts.reset() state.act("stop") end
+        if mq.gettime() >= refresh then
+            host.refresh(state)
+            refresh = mq.gettime() + 500
+        end
+        mq.doevents()
+        sync.pulse()
+        state.tick()
+    else
+        sync.leave()
+        alerts.reset()
+        mq.flushevents()
+        if state.mode ~= "Stopped" then state.act("stop") end
+    end
+    mq.delay(100)
+end

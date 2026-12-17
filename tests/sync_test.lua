@@ -1,0 +1,380 @@
+-- Standalone simulated clients. Only the explicit distribution and reply actions may send chat.
+local engine = dofile("lifeline/engine.lua")
+engine.presets = dofile("lifeline/presets.lua")
+local connect = dofile("lifeline/sync.lua")
+local count = 0
+local function test(title, check)
+    check()
+    print("ok - "..title)
+    count = count + 1
+end
+
+local function plan(preset)
+    local c = engine.defaults("Liora")
+    c.order, c.backup = "Liora, Mira, Aldren, Tamsin", "Brom"
+    c.target, c.second = "Thorne", "Vera"
+    c.groups, c.other = "PrivateGroups", "PrivateNotes"
+    c.follow, c.compact = true, true
+    return assert(engine.presets.apply(c,preset or "Even CCH"))
+end
+
+local function client(me, config)
+    local h = {me=me, ms=100, out={}, saves=0, notices=0}
+    function h.now() return h.ms end
+    function h.present() return not h.zoning end
+    function h.canSend(route) return h.blocked ~= route end
+    function h.cast() error("Sync must never cast") end
+    function h.send(line)
+        assert(line:find("[LL SY1] ",1,true) and not line:find("[\r\n]"))
+        assert(not line:find("/lifeline",1,true) and not line:find("/cast",1,true))
+        if h.muted then return false end
+        h.out[#h.out+1] = line
+        return true
+    end
+    function h.save(c)
+        if h.readOnly then return false end
+        h.saved, h.saves = c, h.saves + 1
+        return true
+    end
+    function h.notify() h.notices = h.notices + 1 end
+    h.state = engine.new(h,config)
+    h.state.roster = {liora={},mira={},brom={},aldren={},tamsin={}}
+    h.sync = connect(engine,h,h.state)
+    h.act = h.sync.action
+    function h.view() return h.act("view") end
+    function h.row(who)
+        for _,r in ipairs(h.view().rows) do if r.name == who then return r end end
+        error("Missing board row for "..who)
+    end
+    function h.receive(sender,route,body)
+        local saves, sent, rev = h.saves, #h.out, h.state.revision
+        h.sync.receive(sender,route,body)
+        assert(h.saves == saves and #h.out == sent and h.state.revision == rev)
+    end
+    return h
+end
+
+local function body(line)
+    local b = assert(line:match("%[LL SY1%] .+$"))
+    assert(#b <= 232 and not b:find("Private"))
+    return b
+end
+local function share(h,route,who)
+    local start = #h.out
+    assert(h.act("send",route,h.view().id),h.view().message)
+    assert(#h.out == start and h.view().queued > 0)
+    local lines = {}
+    local destination = ({Tells="/tell "..(who or "Mira").." ",Raid="/rsay ",Group="/gsay "})[route]
+        or route:match("^/%d+ ")
+    local queued = h.view().queued
+    for _=1,queued do
+        h.ms = h.ms + 1500
+        if h.view().channel then h.act("channel",route) else h.sync.pulse() end
+        local line = h.out[#h.out]
+        if line:sub(1,#destination)==destination then lines[#lines+1] = body(line) end
+    end
+    assert(#h.out-start == queued and h.view().queued == 0 and #lines > 0)
+    return lines
+end
+local function deliver(peer,route,lines)
+    for _,line in ipairs(lines) do peer.receive("Liora",route,line) end
+    return peer.view().offer
+end
+
+test("tells address each assigned healer and backup, then require review and explicit readiness",function()
+    local lead,peer = client("Liora",plan()),client("Mira")
+    assert(lead.row("Liora").status=="Local" and lead.row("Mira").status=="Unsent")
+    local lines = share(lead,"Tells")
+    assert(#lead.out == #lines*4 and lead.row("Brom").status=="Pending")
+    for i,who in ipairs({"Mira","Aldren","Tamsin","Brom"}) do
+        assert(lead.out[(i-1)*#lines+1]:match("^/tell "..who.." "))
+    end
+    local o = assert(deliver(peer,"Tells",lines))
+    assert(o.sender=="Liora" and o.route=="Tells" and o.slot.role=="#2" and o.slot.next=="Aldren")
+    assert(o.slot.offset==3 and o.slot.target=="Thorne" and peer.state.inbox=="Liora")
+    assert(o.drafts[1].chat:find("Mira Healing on Thorne %- Aldren next"))
+    assert(o.drafts[1].line ~= lead.state.draft("heal").line)
+    assert(#o.drafts==3 and o.drafts[2].line:find("/lifeline skip ") and o.drafts[3].line:find("/lifeline sos "))
+    assert(not peer.state.snapshot().configured and peer.notices==1)
+    assert(not peer.act("accept","wrong") and not peer.act("ready",o.ticket))
+    assert(not peer.act("decline","wrong") and #peer.out==0 and peer.saves==0)
+    assert(peer.act("accept",o.ticket))
+    assert(not peer.view().offer and not peer.state.inbox and peer.saves==1 and #peer.out==1)
+    assert(not peer.saved.follow and not peer.saved.compact and peer.state.snapshot().mode=="Stopped")
+    assert(peer.state.draft("heal").line==o.drafts[1].line and peer.view().id==lead.view().id)
+    local ack = body(peer.out[1])
+    assert(peer.out[1]:match("^/tell Liora ") and ack:match(" Accepted$"))
+    for _,bad in ipairs({ack:gsub("Liora","Other"),ack:gsub(o.id,"00000000"),ack.." extra","[LL SY1] A"}) do
+        lead.receive("Mira","Tells",bad)
+    end
+    lead.receive("Unknown","Tells",ack)
+    lead.receive("Mira","Raid",ack)
+    assert(lead.row("Mira").status=="Pending")
+    lead.receive("Mira","Tells",ack)
+    assert(lead.row("Mira").status=="Accepted" and lead.row("Brom").status=="Pending")
+    assert(peer.act("ready",o.ticket) and peer.view().accepted.ready)
+    lead.receive("Mira","Tells",body(peer.out[2]))
+    lead.receive("Mira","Tells",ack)
+    assert(lead.row("Mira").status=="Ready")
+    local version = lead.view().version
+    share(lead,"Raid")
+    assert(lead.view().version == version and lead.row("Mira").status=="Ready")
+end)
+
+test("broadcast offers are personalized, decline keeps local plan, acceptance preserves local notes",function()
+    local lead,peer,backup = client("Liora",plan()),client("Mira",plan()),client("Brom")
+    local localPlan=plan()
+    localPlan.groups, localPlan.other, localPlan.target = "Group four","Watch cures","Willow"
+    assert(peer.state.act("save",localPlan))
+    local lines=share(lead,"Raid")
+    local b=assert(deliver(backup,"Raid",lines))
+    assert(b.slot.role=="Cover" and b.drafts[1].label:find("Cover"))
+    assert(not deliver(client("Outside"),"Raid",lines))
+    local o=assert(deliver(peer,"Raid",lines))
+    assert(o.config.groups=="" and o.config.other=="" and o.drafts[1].line~=b.drafts[1].line)
+    assert(peer.act("decline",o.ticket) and peer.state.config.target=="Willow" and peer.saves==1)
+    lead.receive("Mira","Tells",body(peer.out[1]))
+    assert(lead.row("Mira").status=="Declined" and not peer.act("accept",o.ticket))
+    o=assert(deliver(peer,"Group",share(lead,"Group")))
+    peer.readOnly=true
+    assert(not peer.act("accept",o.ticket,true) and peer.view().offer and #peer.out==1)
+    peer.readOnly=false
+    assert(peer.act("accept",o.ticket,true) and peer.saved.follow)
+    assert(peer.saved.groups=="Group four" and peer.saved.other=="Watch cures" and peer.saved.target=="Thorne")
+    assert(not peer.act("accept",o.ticket,true) and peer.saves==2)
+end)
+
+test("sender trust, group membership, channel names and local channel numbers",function()
+    local lead,peer = client("Liora",plan()),client("Mira")
+    local lines=share(lead,"/10 Heals")
+    peer.state.roster={}
+    assert(not deliver(peer,"/2 Heals",lines) and not deliver(peer,"Tells",lines))
+    assert(not peer.act("trust","Liora /say hi") and peer.act("trust","Aldren"))
+    assert(not deliver(peer,"Group",lines))
+    assert(peer.act("trust","liora"))
+    local o=assert(deliver(peer,"/2 Heals",lines))
+    assert(o.route=="/2 Heals")
+    assert(peer.act("trust","") and not peer.view().offer)
+    assert(deliver(peer,"Group",lines))
+    assert(lead.act("send","/10 Heals",lead.view().id))
+    lead.ms=lead.ms+2000
+    lead.sync.pulse()
+    assert(lead.view().queued>0 and lead.view().channel=="/10 Heals")
+    lead.act("channel","/10 Other")
+    assert(lead.view().queued==0 and #lead.out==#lines)
+    for _,route in ipairs({"/0 Heals","/11 Heals","/01 Heals","/1","/2 A /say x","Unknown"}) do
+        assert(not lead.act("send",route,lead.view().id))
+    end
+end)
+
+local function longPlan()
+    local c=plan("No downtime CCH")
+    c.order=c.order..", Helena, Camellia, Oriole, Marigold, Solana, Anemone, Briar, Olive, Primrose, Cassia"
+    c.cast,c.recovery,c.recast,c.buffer=10,2.5,3,0.2
+    return c
+end
+test("multipart reassembly tolerates reordering and duplicates while rejecting mixed routes and damage",function()
+    local lead,peer = client("Liora",longPlan()),client("Mira")
+    local lines=share(lead,"Raid")
+    assert(#lines==2)
+    peer.receive("Liora","Group",lines[1])
+    peer.receive("Liora","Raid",lines[2])
+    assert(not peer.view().offer)
+    peer.ms=peer.ms+31000
+    peer.receive("Liora","Raid",lines[1])
+    assert(not peer.view().offer)
+    local damaged=lines[1]:gsub("Thorne","Thorna")
+    peer.receive("Liora","Raid",damaged)
+    peer.receive("Liora","Raid",lines[2])
+    assert(not peer.view().offer)
+    peer.receive("Liora","Raid",damaged)
+    assert(not peer.view().offer)
+    peer.receive("Liora","Raid",lines[2])
+    peer.receive("Liora","Raid",lines[2])
+    local o=assert(deliver(peer,"Raid",lines))
+    assert(o.cycle==13.2 and o.config.recast==3 and o.config.buffer==0.2)
+    deliver(peer,"Raid",lines)
+    assert(peer.notices==1 and #peer.out==0 and peer.saves==0)
+    peer.ms=peer.ms+181000
+    assert(not peer.act("accept",o.ticket) and not peer.view().offer and not peer.state.inbox)
+end)
+
+test("invalid envelopes and noncanonical or command-bearing payloads cannot install actions",function()
+    local lead,peer = client("Liora",plan()),client("Mira")
+    local line=share(lead,"Raid")[1]
+    local raw=assert(line:match(" 1/1 (.+)$"))
+    peer.receive("Aldren","Raid",line)
+    peer.receive("Liora /say","Raid",line)
+    peer.receive("Liora","Raid",line:gsub("1/1","0/1"))
+    peer.receive("Liora","Raid",line:gsub("1/1","1/8"))
+    peer.receive("Liora","Raid",line:gsub("SY1","SY2"))
+    peer.receive("Liora","Raid",line..string.rep("x",232))
+    peer.receive("Liora","Raid","/lifeline heal 01234567")
+    for _,bad in ipairs({"", "bad", raw.."|extra", raw:gsub("Mira","Liora"),raw:gsub("Thorne","1"),
+        raw:gsub("3000","03000"),raw:gsub("Complete_Heal","/cast_1"),
+        raw:gsub("Complete_Heal","$bad"),raw.."\n/say hi"}) do
+        local msg=("[LL SY1] P Liora 1 %s 1/1 %s"):format(engine.tag(bad),bad)
+        peer.receive("Liora","Raid",msg)
+    end
+    assert(not peer.view().offer and peer.notices==0 and #peer.out==0 and peer.saves==0)
+end)
+
+test("new revisions invalidate reviews, stale replies, ready reports and older buttons",function()
+    local lead,peer = client("Liora",plan()),client("Mira")
+    local old=share(lead,"Raid")
+    local a=assert(deliver(peer,"Raid",old))
+    assert(peer.act("accept",a.ticket))
+    local c=plan()
+    c.order,c.target="Mira, Tamsin, Aldren, Liora","Willow"
+    assert(lead.state.act("save",c) and lead.view().updated)
+    assert(lead.row("Mira").status=="Needs update" and not lead.act("send","Raid",a.id))
+    local new=share(lead,"Raid")
+    lead.receive("Mira","Tells",body(peer.out[1]))
+    assert(lead.row("Mira").status=="Pending")
+    local b=assert(deliver(peer,"Raid",new))
+    assert(b.version>a.version and b.id~=a.id and b.slot.next=="Tamsin")
+    assert(not peer.act("ready",a.ticket) and not peer.act("accept",a.ticket))
+    assert(deliver(peer,"Raid",old).ticket==b.ticket)
+    assert(peer.act("accept",b.ticket) and not deliver(peer,"Raid",old))
+    assert(peer.state.draft("heal").line~=a.drafts[1].line)
+    peer.state.act("heal",a.drafts[1].token)
+    assert(#peer.out==2 and peer.state.snapshot().active=="Mira")
+    assert(peer.state.act("save",plan()) and not peer.act("ready",b.ticket))
+end)
+
+test("explicit queue pacing, cancellation, channel loss, plan changes and zone transitions",function()
+    local lead,peer=client("Liora",longPlan()),client("Mira")
+    lead.blocked="Group"
+    assert(not lead.act("send","Group",lead.view().id))
+    assert(lead.act("send","Raid",lead.view().id))
+    assert(not lead.act("send","Tells",lead.view().id))
+    lead.sync.pulse()
+    lead.sync.pulse()
+    assert(#lead.out==1 and lead.view().queued==1)
+    peer.receive("Liora","Raid",body(lead.out[1]))
+    peer.sync.cancel()
+    lead.zoning=true
+    lead.sync.pulse()
+    assert(lead.view().queued==0 and #lead.out==1)
+    lead.zoning=false
+    local lines=share(lead,"Raid")
+    peer.receive("Liora","Raid",lines[2])
+    assert(not peer.view().offer)
+    peer.zoning=true
+    assert(not deliver(peer,"Raid",lines))
+    peer.zoning=false
+    local o=assert(deliver(peer,"Raid",lines))
+    peer.zoning=true
+    assert(not peer.act("accept",o.ticket) and #peer.out==0)
+    assert(lead.act("send","Raid",lead.view().id))
+    lead.blocked="Raid"
+    lead.sync.pulse()
+    assert(lead.view().queued==0)
+    assert(lead.act("send","Tells",lead.view().id) and lead.act("cancel"))
+    assert(lead.view().queued==0 and lead.act("send","Group",lead.view().id))
+    assert(lead.state.act("save",plan()) and lead.view().queued==0)
+end)
+
+test("failed chat requests stop delivery and never retry or report success automatically",function()
+    local lead,peer=client("Liora",plan()),client("Mira")
+    assert(not peer.act("send","Tells",peer.view().id))
+    lead.muted=true
+    assert(lead.act("send","Tells",lead.view().id))
+    lead.sync.pulse()
+    lead.muted=false
+    lead.ms=lead.ms+10000
+    lead.sync.pulse()
+    assert(#lead.out==0 and lead.view().queued==0)
+    local o=assert(deliver(peer,"Tells",share(lead,"Tells")))
+    peer.muted=true
+    assert(not peer.act("decline",o.ticket) and peer.view().offer and peer.saves==0)
+    peer.muted=false
+    assert(peer.act("accept",o.ticket))
+    lead.receive("Mira","Tells",body(peer.out[1]))
+    peer.muted=true
+    assert(not peer.act("ready",o.ticket) and not peer.view().accepted.ready)
+    peer.ms=peer.ms+10000
+    peer.muted=false
+    peer.sync.pulse()
+    assert(#peer.out==1 and lead.row("Mira").status=="Accepted")
+end)
+
+test("an unassigned coordinator can distribute without taking a slot or replacing an open offer",function()
+    local lead,peer=client("Liora",plan()),client("Mira")
+    local c=plan()
+    c.order,c.backup="Mira, Tamsin",""
+    assert(lead.state.act("save",c))
+    local o=assert(deliver(peer,"Raid",share(lead,"Raid")))
+    assert(lead.view().recipients==2 and o.slot.role=="#1" and o.slot.next=="Tamsin")
+    local second=client("Aldren",plan())
+    for _,line in ipairs(share(second,"Raid")) do peer.receive("Aldren","Raid",line) end
+    assert(peer.view().offer.ticket==o.ticket and peer.notices==1)
+    peer.state.roster.liora=nil
+    assert(not peer.act("accept",o.ticket) and #peer.out==0 and peer.saves==0)
+end)
+
+test("all presets reconstruct the displayed assignment, cadence, call and local token",function()
+    for _,name in ipairs(engine.presets.names) do
+        local c=plan(name)
+        c.channel="Tell next"
+        local lead,peer=client("Liora",c),client("Mira")
+        local o=assert(deliver(peer,"Raid",share(lead,"Raid")),name)
+        local r=lead.row("Mira")
+        assert(o.config.preset==name and o.slot.role==r.role and o.slot.target==r.target)
+        assert(o.slot.next==r.next and o.slot.offset==r.offset)
+        assert(o.drafts[1].chat:find("/tell "..r.next.." ",1,true)==1)
+        if name=="No downtime CCH" then assert(o.cycle==12.5 and r.offset==3.125 and o.warning)
+        elseif name=="Paired CCH" then assert(r.role=="B1" and r.next=="Tamsin")
+        elseif name=="Alternating tanks" then assert(r.target=="Vera" and o.drafts[1].effect:find("Vera"))
+        elseif name=="Staggered CCH" then assert(r.offset==2.5 and o.config.gaps~="")
+        elseif name=="Call relay" then assert(o.drafts[1].effect=="" and o.drafts[1].chat:find("CALL")) end
+        assert(peer.act("accept",o.ticket) and peer.view().id==lead.view().id)
+        assert(peer.state.draft("heal").token==o.drafts[1].token)
+        peer.state.act("run")
+        peer.ms=peer.ms+60000
+        peer.state.tick()
+        assert(#peer.out==1)
+    end
+end)
+
+test("direct styles and silent channels generate only available actions",function()
+    for _,style in ipairs({"Fast tank","Group heal","Spot heal","HoT","Cure"}) do
+        local c=plan()
+        c.style,c.channel=style,"Silent"
+        local lead,peer=client("Liora",c),client("Mira")
+        local o=assert(deliver(peer,"Group",share(lead,"Group")),style)
+        assert(o.slot.role=="Direct" and #o.drafts==1 and o.drafts[1].chat=="")
+        assert(peer.act("accept",o.ticket) and not peer.state.snapshot().chain)
+    end
+end)
+
+test("a local gem override regenerates only the recipient's reviewed action and keeps the shared call",function()
+    local lead,peer=client("Liora",plan()),client("Mira")
+    peer.state.gems={"Greater Healing"}
+    local o=assert(deliver(peer,"Raid",share(lead,"Raid")))
+    local line=o.drafts[1].line
+    assert(not peer.act("spell",o.ticket,"Other"))
+    assert(peer.act("spell",o.ticket,"Greater Healing"))
+    local d=peer.view().offer.drafts[1]
+    assert(d.line~=line and d.effect:find("Greater Healing") and #peer.out==0 and peer.saves==0)
+    assert(peer.act("accept",o.ticket,true) and peer.act("ready",o.ticket))
+    assert(peer.state.snapshot().tag==lead.state.snapshot().tag)
+    assert(peer.state.draft("heal").line==d.line)
+    lead.receive("Mira","Tells",body(peer.out[2]))
+    assert(lead.row("Mira").status=="Ready")
+end)
+
+test("long private distributions can reach the last healer before the queue expires",function()
+    local c=plan("Staggered CCH")
+    local people,gaps={},{}
+    for i=1,52 do
+        people[i]=string.char(65+math.floor((i-1)/26),65+(i-1)%26)
+        gaps[i]="2.5"
+    end
+    c.order,c.gaps,c.backup=table.concat(people,","),table.concat(gaps,","),""
+    local lead=client("Liora",c)
+    local lines=share(lead,"Tells",people[52])
+    assert(#lead.out>144 and #lines>=3)
+end)
+
+print(count.." sync checks passed")

@@ -1,0 +1,40 @@
+{
+  "format": "hailstone-sentinel",
+  "version": 1,
+  "alerts": [
+    {
+      "name": "Lifeline handoff",
+      "category": "Lifeline",
+      "section": "Healing calls",
+      "enabled": false,
+      "event": "chat_text_match",
+      "subject": "*[LL ????????] * on * - {C} next*",
+      "message": "Your healing turn is next",
+      "cooldown": 0.5,
+      "duration": 2,
+      "chat": false,
+      "overlay": true,
+      "color": "cyan",
+      "sound": true,
+      "tone": "chime",
+      "speech": false
+    },
+    {
+      "name": "Lifeline emergency",
+      "category": "Lifeline",
+      "section": "Healing calls",
+      "enabled": false,
+      "event": "chat_text_match",
+      "subject": "*[LL ????????] * Extra heals needed on ?*",
+      "message": "Extra heals requested. Check the call.",
+      "cooldown": 2,
+      "duration": 4,
+      "chat": false,
+      "overlay": true,
+      "color": "red",
+      "sound": true,
+      "tone": "critical",
+      "speech": false
+    }
+  ]
+}

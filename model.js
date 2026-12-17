@@ -1,0 +1,478 @@
+"use strict";
+
+// Names are stable IDs in this fixed, synthetic roster.
+class Lifeline {
+  // Example spell choices and spacing for this rehearsal, not spell data or game rules.
+  static styles = {
+    cch: { name: "Even CCH", spell: "Complete Heal", timed: true, interval: 3 },
+    continuous: { name: "No downtime CCH", spell: "Complete Heal", timed: true },
+    stagger: { name: "Staggered CCH", spell: "Complete Heal", timed: true, interval: 3 },
+    paired: { name: "Paired CCH", spell: "Complete Heal", timed: true, interval: 5 },
+    alternate: { name: "Alternating tanks", spell: "Complete Heal", timed: true, interval: 3 },
+    relay: { name: "Manual relay", callsOnly: true },
+    tank: { name: "Fast tank heal", spell: "Remedy", direct: true },
+    group: { name: "Group heal", spell: "Word of Healing", direct: true, ownGroup: true },
+    spot: { name: "Spot heal", spell: "Remedy", direct: true, current: true },
+    hot: { name: "Heal over time", spell: "Celestial Healing", direct: true, current: true },
+    cure: { name: "Cure", spell: "Cure Poison", direct: true, current: true }
+  };
+  static channels = ["Raid", "Group", "Joined channel", "Silent"];
+  static validNumber(n) { return Number.isInteger(n) && n >= 1 && n <= 10; }
+  static spells = ["Complete Heal", "Greater Healing", "Superior Healing", "Remedy"];
+  static routes = ["Tells", "Raid", "Group", ...Array.from({length: 10}, (_, i) => "Channel " + (i + 1))];
+  static alertStyles = ["Banner", "Banner + chime", "Banner + voice"];
+  static alertServices = ["Available", "Absent", "Paused"];
+  static alertCategories = {
+    turn: "Your turn", due: "Due & missed turns", cover: "Backup & SOS", offer: "Hotkey sync"
+  };
+  static spellsFor(style) {
+    return ["group", "hot", "cure"].includes(style) ? [Lifeline.styles[style].spell] : Lifeline.spells;
+  }
+
+  static spacing(plan, count) {
+    // Round cumulative boundaries to milliseconds so uneven divisions don't shorten the cycle.
+    const cycle = Math.round((plan.cast + Math.max(plan.recovery, plan.recast) + plan.buffer) * 1000);
+    const boundary = i => Math.ceil(cycle * i / count);
+    return Array.from({length: count}, (_, i) => (boundary(i + 1) - boundary(i)) / 1000);
+  }
+  static validGaps(gaps) { return gaps.every(gap => gap >= .5 && gap <= 60); }
+
+  constructor(now = () => performance.now()) {
+    this.now = now;
+    this.people = [
+      ["Liora", 94], ["Aldren", 87], ["Nysera", 76], ["Caelis", 92], ["Mira", 68],
+      ["Brom", 98, "Backup"], ["Elowen", 84, "Group", "Group 3"], ["Torvik", 80, "Other", "Cures & spot heals"]
+    ].map(([name, mana, role = "Tank", note = ""], index) => ({
+      name, mana, role, note, index, status: "Ready",
+      job: index === 6 ? "Druid" : index === 7 ? "Shaman" : "Cleric",
+      socials: Array(120).fill(null), bar: Array(10).fill(null)
+    }));
+    this.order = this.people.filter(p => p.role === "Tank").map(p => p.name);
+    this.plan = { style: "cch", spell: "Complete Heal", target: "Thorne", channel: "Raid", interval: 3 };
+    this.revision = 1;
+    this.alerts = {
+      enabled: false, service: "Available", style: "Banner", listener: "Liora",
+      turn: true, due: true, cover: true, offer: true
+    };
+    this.recentAlerts = {};
+    this.events = [];
+    this.reset();
+    this.log("Chain ready. Start the countdown or rehearse a turn manually.");
+  }
+
+  member(name) { return this.people.find(p => p.name === name); }
+  get style() { return Lifeline.styles[this.plan.style || "cch"]; }
+  get target() {
+    if (this.style.ownGroup) return "Your group";
+    if (this.style.current) return "Current target";
+    return this.targetFor(this.scheduled);
+  }
+  targetFor(name) {
+    return this.plan.style === "alternate" && this.order.indexOf(name) % 2 === 1
+      ? this.plan.second : this.plan.target;
+  }
+  get paired() { return this.plan.style === "paired"; }
+  laneOf(name) { return this.paired ? this.order.indexOf(name) % 2 : 0; }
+  laneOrder(lane = this.lane) { return this.order.filter(name => this.laneOf(name) === lane); }
+  get clock() { return this.clocks[this.lane]; }
+  get mode() { return this.clock.mode; }
+  get covering() { return this.clock.covering; }
+  get idle() { return this.clocks.every(clock => clock.mode === "idle"); }
+  get canCover() { return this.backup?.status === "Ready" && this.clocks.every(clock => !clock.covering); }
+  gap(name) {
+    return this.plan.gaps?.[this.order.indexOf(name)] ?? this.plan.interval;
+  }
+  offset(name) {
+    const lane = this.laneOrder(this.laneOf(name));
+    return lane.slice(0, lane.indexOf(name)).reduce((sum, slot) => sum + this.gap(slot), 0);
+  }
+  get cycle() { return this.laneOrder().reduce((sum, slot) => sum + this.gap(slot), 0); }
+  get backup() { return this.people.find(p => p.role === "Backup"); }
+  get scheduled() { return this.style.direct ? this.player : this.laneOrder()[this.clock.turn]; }
+  get active() { return this.covering ? this.backup.name : this.scheduled; }
+  get blocked() { return this.member(this.active).status !== "Ready"; }
+  after(name) {
+    const lane = this.laneOrder(this.laneOf(name));
+    return lane[(lane.indexOf(name) + 1) % lane.length];
+  }
+  get next() { return this.after(this.scheduled); }
+  get remaining() {
+    return this.mode === "running" ? Math.max(0, this.clock.deadline - this.now()) : this.clock.left;
+  }
+
+  log(text, tone = "") {
+    this.events.unshift({ time: new Date().toTimeString().slice(0, 8), text, tone });
+    this.events.length = Math.min(this.events.length, 60);
+  }
+
+  setAlerts(settings) {
+    if (!this.member(settings.listener) || !Lifeline.alertStyles.includes(settings.style)
+        || !Lifeline.alertServices.includes(settings.service)) return false;
+    this.alerts = { ...settings };
+    this.recentAlerts = {};
+    this.notice = null;
+    return true;
+  }
+
+  // A transient visual event is the only output. No host, sound or action dispatch.
+  notify(kind, text) {
+    const config = this.alerts;
+    const group = {missed: "due", sos: "cover", ready: "offer"}[kind] || kind;
+    if (!config.enabled || config.service !== "Available" || !config[group] || this.member(config.listener).status === "Offline") return;
+    const now = this.now();
+    if (now - this.recentAlerts[kind] < 1000) return;
+    this.recentAlerts[kind] = now;
+    this.notice = {kind, text, style: config.style, listener: config.listener, expires: now + 4000};
+  }
+
+  observing(lane) {
+    const listener = this.alerts.listener;
+    return this.laneOrder(lane).includes(listener) || (listener === this.backup?.name && lane === this.lane);
+  }
+
+  turnAlert() {
+    if (this.active !== this.alerts.listener || this.blocked || this.style.direct) return;
+    if (this.covering) this.notify("cover", "Cover " + this.scheduled + " · " + this.target);
+    else this.notify("turn", "Your turn · " + (this.style.callsOnly ? "Call " + this.next : "Heal " + this.target));
+  }
+
+  clearTurnAlert() {
+    if (["turn", "due", "missed", "cover"].includes(this.notice?.kind)) this.notice = null;
+  }
+
+  reset() {
+    this.notice = null;
+    this.lane = 0;
+    this.player = this.people[0].name;
+    const left = Math.round((this.plan.style === "continuous" ? this.plan.gaps.at(-1) : this.plan.interval) * 1000);
+    this.clocks = Array.from({length: this.paired ? 2 : 1}, () =>
+      ({turn: 0, covering: false, mode: "idle", left, duration: left, warned: false}));
+  }
+
+  tick() {
+    let changed = false;
+    this.clocks.forEach((clock, lane) => {
+      if (clock.mode !== "running") return;
+      const left = clock.deadline - this.now();
+      if (left > 1000 || (left > 0 && (clock.warned || clock.duration <= 1000))) return;
+      const slot = this.laneOrder(lane)[clock.turn];
+      const active = clock.covering ? this.backup.name : slot;
+      if (left > 0) {
+        clock.warned = true;
+        if (active === this.alerts.listener && this.member(active).status === "Ready")
+          this.notify("due", "Heal due · " + this.targetFor(slot));
+        return;
+      }
+      clock.left = 0;
+      clock.mode = "missed";
+      if (this.observing(lane)) this.notify("missed", "Missed turn · " + active);
+      this.log(active + " missed the call. Cast late, use a backup or skip.", "warn");
+      changed = true;
+    });
+    return changed;
+  }
+
+  run() {
+    if (!this.style.timed || this.mode === "running" || this.blocked || this.mode === "missed") return;
+    if (this.mode === "idle") this.turnAlert();
+    this.clock.deadline = this.now() + this.clock.left;
+    this.clock.mode = "running";
+    this.log("Countdown started for " + this.active + ".");
+  }
+
+  pause(lane = this.lane) {
+    this.tick();
+    const clock = this.clocks[lane];
+    if (clock.mode !== "running") return;
+    clock.left = Math.max(0, clock.deadline - this.now());
+    clock.mode = "paused";
+    if ((clock.covering ? this.backup.name : this.laneOrder(lane)[clock.turn]) === this.alerts.listener)
+      this.clearTurnAlert();
+    this.log(this.paired ? "Lane " + "AB"[lane] + " paused." : "Chain paused.");
+  }
+
+  setStatus(name, status) {
+    this.member(name).status = status;
+    this.clocks.forEach((clock, lane) => {
+      const active = clock.covering ? this.backup.name : this.laneOrder(lane)[clock.turn];
+      if (active === name && status !== "Ready") this.pause(lane);
+    });
+    this.log(name + " is " + status + (!this.style.direct && this.blocked && name === this.active ? ". Cover or skip this turn." : "."),
+      status === "Ready" ? "" : "warn");
+  }
+
+  cover() {
+    if (this.style.direct || !this.canCover) return;
+    if (this.observing(this.lane)) this.clearTurnAlert();
+    this.clock.covering = true;
+    this.turnAlert();
+    this.log(this.active + " will cover " + this.scheduled + " for one turn.", "accent");
+  }
+
+  get signature() {
+    const p = this.plan;
+    return JSON.stringify([p.style, p.spell, p.target, p.second, p.channel, p.channelName, p.channelNumber, p.interval, p.gaps,
+      p.cast, p.recovery, p.recast, p.buffer, this.order, this.backup?.name]);
+  }
+
+  configure(plan, order, release = null) {
+    const previous = this.signature;
+    if (plan.channel === "Joined channel" &&
+        (!Lifeline.validNumber(plan.channelNumber) || !/^[A-Za-z0-9_-]{1,64}$/.test(plan.channelName || ""))) return false;
+    if (plan.style === "relay" && plan.channel === "Silent") return false;
+    if (plan.style === "paired" && order.length < 4) return false;
+    if (plan.style === "alternate" && (!plan.second || plan.target === plan.second || order.length % 2)) return false;
+    if (plan.style === "stagger" && plan.gaps && (plan.gaps.length !== order.length || !Lifeline.validGaps(plan.gaps))) return false;
+    if (plan.style === "continuous" && !Lifeline.validGaps(Lifeline.spacing(plan, order.length))) return false;
+    if (release) {
+      if (plan.style !== "alternate" || !this.order.includes(release) || order.includes(release)) return false;
+      Object.assign(this.member(release), { role: "Group", note: "Group 1" });
+    }
+    this.plan = { ...plan };
+    this.order = [...order];
+    this.recalculate();
+    if (this.signature !== previous) this.revision++;
+    this.reset();
+    this.log(this.style.name + " selected. " + (this.style.direct
+      ? "Press to cast as " + this.active + "." : order[0] + " leads the rotation."));
+    return true;
+  }
+
+  recalculate() {
+    if (this.plan.style !== "continuous") return;
+    this.plan.gaps = Lifeline.spacing(this.plan, this.order.length);
+    this.plan.interval = this.plan.gaps[0];
+  }
+
+  assign(name, role, note) {
+    const p = this.member(name);
+    if (["Tank", "Backup"].includes(role) && p.job !== "Cleric") return false;
+    if (role === "Backup" && this.backup && this.backup !== p) return false;
+    if (this.plan.style === "alternate" && (role === "Tank") !== (p.role === "Tank")) return false;
+    if (p.role === "Tank" && role !== "Tank" && this.order.length <= (this.paired ? 4 : 2)) return false;
+    if (role !== p.role && [role, p.role].some(r => r === "Tank" || r === "Backup")) {
+      const slots = this.order.length + Number(role === "Tank") - Number(p.role === "Tank");
+      if (this.plan.style === "continuous" && !Lifeline.validGaps(Lifeline.spacing(this.plan, slots))) return false;
+      if (role === "Tank") {
+        this.order.push(name);
+        this.plan.gaps?.push(this.plan.interval);
+      }
+      if (p.role === "Tank") {
+        this.plan.gaps?.splice(this.order.indexOf(name), 1);
+        this.order.splice(this.order.indexOf(name), 1);
+      }
+      this.recalculate();
+      this.revision++;
+      this.reset();
+    }
+    Object.assign(p, { role, note });
+    this.log(name + " assigned to " + (note || role + " • " + this.plan.target) + ".");
+    return true;
+  }
+
+  // The rehearsal holds one shared plan. An invitation references that revision,
+  // never commands, social contents or a hotbar address.
+  get recipients() {
+    return !this.style.direct && this.backup ? [...this.order, this.backup.name] : [...this.order];
+  }
+
+  syncStatus(name) {
+    const offer = this.member(name).offer;
+    if (!offer) return "Not sent";
+    return offer.revision !== this.revision ? "Needs update" : offer.status;
+  }
+
+  distribute(route) {
+    if (!Lifeline.routes.includes(route) || !this.recipients.length) return false;
+    let count = 0;
+    for (const name of this.recipients) {
+      const p = this.member(name);
+      if (p.status === "Offline" || ["Accepted", "Ready"].includes(this.syncStatus(name))) continue;
+      if (p.index && name === this.alerts.listener && this.syncStatus(name) !== "Pending")
+        this.notify("offer", "Liora shared hotkeys · v" + this.revision);
+      p.offer = { route, revision: this.revision, status: "Pending" };
+      count++;
+    }
+    this.log("Plan v" + this.revision + " via " + route + " · " + count + " awaiting review. Offline healers can retry later.");
+    return true;
+  }
+
+  respond(name, revision, decision, spell = this.plan.spell, slot = name, channelNumber = this.plan.channelNumber) {
+    const p = this.member(name);
+    if (!this.recipients.includes(name) || revision !== this.revision || p.status === "Offline") return false;
+    const previous = this.syncStatus(name);
+    if (decision === "Ready") {
+      if (previous !== "Accepted") return false;
+    } else {
+      if (previous !== "Pending" || !["Accepted", "Declined"].includes(decision)) return false;
+      if (decision === "Accepted") {
+        if (!this.order.includes(slot) || (name !== slot && name !== this.backup?.name)) return false;
+        if (!this.style.callsOnly && !Lifeline.spellsFor(this.plan.style).includes(spell)) return false;
+        if (this.joined && !Lifeline.validNumber(channelNumber)) return false;
+        Object.assign(p.offer, { spell, slot, channelNumber });
+      }
+    }
+    p.offer.status = decision;
+    if (decision === "Ready" && p.index && this.alerts.listener === "Liora" &&
+        this.recipients.every(peer => peer === "Liora" || this.syncStatus(peer) === "Ready"))
+      this.notify("ready", "All other healers ready · v" + revision);
+    if (name === this.alerts.listener && this.notice?.kind === "offer") this.notice = null;
+    this.log(name + (p.index ? " → tell Liora" : " · local") + " · " + decision + " v" + revision,
+      decision === "Declined" ? "warn" : "good");
+    return true;
+  }
+
+  localSpell(owner) {
+    return ["Accepted", "Ready"].includes(this.syncStatus(owner))
+      ? this.member(owner).offer.spell : this.plan.spell;
+  }
+
+  get joined() { return this.plan.channel === "Joined channel"; }
+  callNumber(owner) {
+    return ["Accepted", "Ready"].includes(this.syncStatus(owner))
+      ? this.member(owner).offer.channelNumber : this.plan.channelNumber;
+  }
+  callLabel(owner) {
+    return this.joined ? "/" + this.callNumber(owner) + " " + this.plan.channelName : this.plan.channel;
+  }
+  chatPrefix(next, number) {
+    return this.joined ? "/" + number : this.plan.channel === "Raid" ? "/rsay"
+      : this.plan.channel === "Group" ? "/gsay" : "/tell " + next;
+  }
+
+  get directPlayers() {
+    return [this.people[0].name, ...this.order.filter(name =>
+      name !== this.people[0].name && ["Accepted", "Ready"].includes(this.syncStatus(name)))];
+  }
+
+  // A plain social is a snapshot. Chat describes the intended cast, never its outcome.
+  draft(owner, type, slot = owner, spell = this.localSpell(owner), number = this.callNumber(owner)) {
+    const { channel } = this.plan;
+    const target = this.targetFor(slot);
+    const style = this.style;
+    const next = this.after(slot);
+    const chat = this.chatPrefix(next, number);
+    const handoff = next + " next" + (style.timed ? " in " + Lifeline.seconds(this.gap(slot)) : "");
+    const cast = '/cast "=' + spell + '"';
+    const targetCast = ["/target pc =" + target, cast];
+    if (style.direct) {
+      const emergency = style.ownGroup ? "my group" : style.current ? "my target" : target;
+      const lines = type === "skip" || (type === "emergency" && channel === "Silent") ? [] : type === "emergency" ? [chat + " Emergency on " + emergency + "! Extra heals now - " + owner]
+        : style.ownGroup || style.current ? [cast] : targetCast;
+      const label = type === "emergency" ? "SOS" : style.name;
+      return { owner, slot, type, label, lines, revision: this.revision };
+    }
+    const lines = channel === "Silent" ? (type === "heal" ? targetCast : []) : {
+      heal: style.callsOnly ? [chat + " " + owner + " handing off " + target + " - " + handoff] : [...targetCast,
+        chat + " " + owner + " casting " + spell + " on " + target + " - " + handoff],
+      skip: [chat + " " + owner + " skipping - " + handoff + " on " + target],
+      emergency: [chat + " Emergency on " + target + "! Extra heals now - " + owner]
+    }[type];
+    // The reserve can prepare one button for each healer they might replace.
+    const label = { heal: style.callsOnly ? "Call " : "Heal ", skip: "Skip ", emergency: "SOS " }[type]
+      + (owner === slot ? target : "for " + slot);
+    return { owner, slot, type, label, lines, revision: this.revision };
+  }
+
+  valid(draft) {
+    if (!draft || !["heal", "skip", "emergency"].includes(draft.type)) return false;
+    if (draft.type === "emergency" && this.plan.channel === "Silent") return false;
+    if (this.style.direct) {
+      if (!this.directPlayers.includes(draft.owner) || draft.slot !== draft.owner || draft.type === "skip") return false;
+    } else {
+      if (!this.order.includes(draft.slot)) return false;
+      if (draft.owner !== draft.slot && this.backup?.name !== draft.owner) return false;
+    }
+    return JSON.stringify(draft) === JSON.stringify(this.draft(draft.owner, draft.type, draft.slot));
+  }
+
+  static seconds(value) {
+    return value.toFixed(Math.round(value * 1000) % 100 ? 3 : 1) + "s";
+  }
+
+  // Manual text export only. A normal social cannot check the selected target,
+  // the memorized spell, chat membership, turn order or the result of /cast.
+  plainSocial(owner, type, slot, { gem, number, healer, target, next }) {
+    const style = this.style;
+    if (!["heal", "skip", "emergency"].includes(type)) return [];
+    if (style.direct && type === "skip") return [];
+    if (!style.direct && (!this.order.includes(slot) || (owner !== slot && owner !== this.backup?.name))) return [];
+    const lines = [];
+    if (type === "heal" && !style.callsOnly) {
+      if (!Number.isInteger(gem) || gem < 1 || gem > 12) return [];
+      lines.push("/cast " + gem);
+    }
+    if (this.plan.channel === "Silent" || (style.direct && type === "heal")) return lines;
+    if (this.joined && !Lifeline.validNumber(number)) return [];
+    const name = text => typeof text === "string" && /^[A-Za-z]{1,32}$/.test(text);
+    if (!name(healer) || (!style.ownGroup && !style.current && !name(target))) return [];
+    if ((type !== "emergency" || this.plan.channel === "Tell next") && !name(next)) return [];
+    const aim = style.ownGroup ? "my group" : style.current ? "my target" : target;
+    const call = type === "skip" ? "skipping" : style.callsOnly ? "handing off" : "casting on";
+    const delay = style.timed ? " in " + Lifeline.seconds(this.gap(slot)) : "";
+    const body = type === "emergency" ? healer + " needs extra heals on " + aim
+      : healer + " " + call + " " + aim + " - " + next + " next" + delay;
+    lines.push(this.chatPrefix(next, number) + " " + body);
+    return lines;
+  }
+
+  // In this fixture the first three social slots already belong to the player.
+  free(owner) { return this.member(owner).socials.findIndex((item, i) => i >= 3 && !item); }
+
+  save(draft, index) {
+    const p = this.member(draft.owner);
+    if (!this.valid(draft) || index < 0 || index !== this.free(p.name)) return false;
+    p.socials[index] = draft;
+    this.log(p.name + " saved " + draft.label + " to social " + (index + 1) + ".");
+    return true;
+  }
+
+  place(owner, social, position) {
+    const p = this.member(owner);
+    const item = p.socials[social];
+    if (!item || !this.valid(item) || p.bar[position] !== null) return false;
+    p.bar[position] = social;
+    this.log(item.label + " placed on " + owner + "’s bar at " + (position + 1) + ".");
+    return true;
+  }
+
+  // Only called by a player action. A timer never plays a social or advances the turn.
+  press(item) {
+    if (!this.valid(item)) return "Plan changed. Review and save a new hotbutton.";
+    if (item.type === "emergency") {
+      const lane = this.laneOf(item.slot);
+      if (!this.style.direct && item.owner !== this.alerts.listener && this.observing(lane) &&
+          (this.clocks[lane].mode === "running" || this.style.callsOnly) &&
+          (this.plan.channel !== "Tell next" || this.after(item.slot) === this.alerts.listener))
+        this.notify("sos", "SOS from " + item.owner + " · " + this.targetFor(item.slot));
+      this.log(item.lines[0], "warn");
+      return "";
+    }
+    if (this.paired) this.lane = this.laneOf(item.slot);
+    if (item.slot !== this.scheduled || item.owner !== this.active)
+      return "It’s " + this.active + "’s turn. This button is for " + item.owner + " in " + item.slot + "’s slot.";
+    if (item.type === "heal" && this.blocked) return item.owner + " is unavailable." + (this.style.direct ? "" : " Use a backup or skip.");
+    if (this.style.direct) {
+      for (const line of item.lines) this.log(item.owner + " · " + line, "good");
+      return "";
+    }
+    // Record the simulated target and cast as well as the call. No success is inferred.
+    for (const line of item.lines.slice(0, -1)) this.log(item.owner + " · " + line);
+    this.log(item.lines.at(-1) || item.owner + " skipped locally.", item.type === "skip" ? "warn" : "good");
+    const continueRun = this.mode === "running" || this.mode === "missed";
+    if (this.observing(this.lane)) this.clearTurnAlert();
+    this.clock.warned = false;
+    this.clock.left = this.clock.duration = Math.round(this.gap(this.scheduled) * 1000);
+    this.clock.turn = (this.clock.turn + 1) % this.laneOrder().length;
+    this.clock.covering = false;
+    if (continueRun) {
+      this.clock.mode = this.blocked ? "paused" : "running";
+      this.clock.deadline = this.now() + this.clock.left;
+    }
+    if (this.blocked) this.log(this.active + " is unavailable. Cover or skip this turn.", "warn");
+    else if (continueRun || this.style.callsOnly) this.turnAlert();
+    return "";
+  }
+}
+
+if (typeof module !== "undefined") module.exports = Lifeline;

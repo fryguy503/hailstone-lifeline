@@ -1,0 +1,169 @@
+-- All client access is here and in the UI's reviewed social editor.
+return function(mq, client, engine)
+    local identity = client.player()
+    local server = client.server() or {}
+    local host = {me=identity.name, now=mq.gettime}
+    local world = server.world or server.name or ""
+    local suffix = engine.tag(world .. "|" .. host.me) .. ".lua"
+    local file = mq.configDir .. "/plan-" .. suffix
+    local alertsFile = mq.configDir .. "/alerts-" .. suffix
+
+    function host.present()
+        local p = client.player()
+        return p and p.in_zone and p.spawn_id > 0 and p.name == host.me and p or nil
+    end
+
+    function host.load()
+        local ok, data = pcall(dofile,file)
+        if ok and type(data) == "table" and data.character == host.me and data.world == world then
+            return data.plan
+        end
+    end
+
+    function host.save(plan)
+        if not host.present() or world == "" then return false end
+        return pcall(mq.pickle,file,{character=host.me, world=world, plan=plan})
+    end
+    function host.loadAlerts()
+        local ok,data=pcall(dofile,alertsFile)
+        if ok and type(data)=="table" and data.character==host.me and data.world==world then
+            return data.alerts
+        end
+    end
+    function host.saveAlerts(settings)
+        if not host.present() or world=="" then return false end
+        return pcall(mq.pickle,alertsFile,{character=host.me,world=world,alerts=settings})
+    end
+
+    local function matchingPC(id)
+        return id and id > 0 and mq.TLO.Target.ID() == id and mq.TLO.Target.Type() == "PC"
+    end
+
+    function host.cast(spell, aim, tank)
+        local p = host.present()
+        if not p or p.cur_hp <= 0 or p.casting_spell_id ~= 0 then return false, "Not ready to cast." end
+        local me = mq.TLO.Me
+        local gem = me.Gem(spell)()
+        if type(gem) ~= "number" or gem < 1 or gem > 12 or me.Gem(gem).Beneficial() ~= true
+            or (me.Gem(gem).Name() or ""):lower() ~= spell:lower() then
+            return false, "Memorize the selected beneficial spell first."
+        end
+        if me.SpellReady(gem)() ~= true then return false, "Spell is not ready." end
+        local kind = me.Gem(gem).TargetType()
+        local group = kind == "Group v1" or kind == "Group v2"
+        if aim ~= "tank" and aim ~= "current" and aim ~= "group" then return false, "Unknown target mode." end
+        if group ~= (aim == "group") then return false, "Check spell and group healing mode." end
+        if aim == "tank" then
+            local id = mq.TLO.Spawn("pc targetable =" .. tank).ID()
+            if not id or id <= 0 then return false, "Tank is not targetable here." end
+            if p.target_id ~= id then mq.cmd("/target id " .. id) end
+            p = host.present()
+            if not p or p.target_id ~= id or not matchingPC(id)
+                or (mq.TLO.Target.CleanName() or ""):lower() ~= tank:lower() then
+                return false, "Target was not confirmed. No cast requested."
+            end
+        elseif aim == "current" and not matchingPC(p.target_id) then
+            return false, "Select a player before casting."
+        end
+        -- No waits, retries, target cycling, queued casts or timer-driven commands.
+        mq.cmd("/cast " .. gem)
+        return true
+    end
+
+    -- Joined channels are named in plans. Their local /number comes from Modern's chat filter list.
+    local observed,number,checked
+    function host.room(channel,index)
+        observed,checked=channel,host.now()
+        local n=math.tointeger(index)
+        number=n and n>=1 and n<=10 and "/"..n or nil
+    end
+    function host.lookup(channel)
+        if engine.joined(channel) and (channel~=observed or host.now()-checked>=150) then return channel end
+    end
+    function host.resolve(channel)
+        if channel==observed and host.now()-checked<=300 then return number end
+    end
+    function host.canSend(channel)
+        local p = host.present()
+        if not p then return false end
+        if channel == "Raid" then return p.in_raid end
+        if channel == "Group" then return p.in_group end
+        if engine.joined(channel) then return host.resolve(channel)~=nil end
+        return true
+    end
+    function host.send(line)
+        mq.cmd(line)
+        return true
+    end
+    function host.notify(text)
+        print("Lifeline  "..text)
+    end
+    -- Read raw record values on request. Focus effects and latency remain player inputs.
+    function host.timing(spell)
+        if not host.present() then return end
+        local slot=mq.TLO.Me.Gem(spell)()
+        if type(slot)~="number" or slot<1 or slot>12 then return end
+        local gem=mq.TLO.Me.Gem(slot)
+        if not gem.Beneficial() or (gem.Name() or ""):lower()~=spell:lower() then return end
+        local id=gem.ID()
+        if not id or id<=0 then return end
+        local record=client.spell(id)
+        if record and record.cast_time>0 then
+            return {cast=record.cast_time/1000, recovery=record.recovery_time/1000, recast=record.recast_time/1000}
+        end
+    end
+
+    function host.refresh(e)
+        local p = host.present()
+        if not p then return end
+        local roster, gems = {}, {}
+        local raid = client.raid()
+        if raid and raid.active then
+            for i, who in ipairs(raid.name) do
+                roster[who:lower()] = {name=who, mana=raid.pct_mana[i], group=raid.group[i],
+                    present=(raid.flags[i] & client.RAID_PRESENT) ~= 0}
+            end
+        end
+        local self = roster[host.me:lower()] or {name=host.me, present=true}
+        self.mana = p.max_mana > 0 and math.floor(100*p.cur_mana/p.max_mana) or -1
+        roster[host.me:lower()] = self
+        for slot=1,math.min(mq.TLO.Me.NumGems() or 0,12) do
+            local gem = mq.TLO.Me.Gem(slot)
+            if gem.Beneficial() then gems[#gems+1] = gem.Name() end
+        end
+        e.roster, e.gems = roster, gems
+        e.current = matchingPC(p.target_id) and mq.TLO.Target.CleanName() or ""
+        e.zone = p.zone_id
+    end
+
+    -- Match Hailstone's localized channel formatting. An event can never issue a command.
+    function host.listen(e,sync)
+        for channel, id in pairs({Raid=5112, Group=1414, ["Tell next"]=1416}) do
+            local pattern = client.eqstr(id,"#1#","","[LL #2#")
+            if pattern and pattern:find("#1#",1,true) and pattern:find("#2#",1,true) then
+                mq.event("Lifeline" .. id,pattern,function(_,sender,body)
+                    if not host.present() or not body then return end
+                    if body:sub(1,5)=="SY1] " then
+                        sync.receive(sender,channel=="Tell next" and "Tells" or channel,"[LL "..body)
+                    else e.receive(sender,channel,"[LL " .. body) end
+                end)
+            end
+        end
+        local function joined(_,sender,label,body)
+            if not host.present() or not label or not body then return end
+            local channel,index=label:match("^([a-zA-Z0-9_%-]+):(%d+)$")
+            if channel and tonumber(index)>=1 and tonumber(index)<=10 then
+                if body:sub(1,5)=="SY1] " then
+                    sync.receive(sender,"/"..index.." "..channel,"[LL "..body)
+                else e.receive(sender,"@"..channel,"[LL "..body) end
+            end
+        end
+        local pattern=client.eqstr(6723,"#1#","#2#","[LL #3#")
+        local english="#1# tells #2#, '[LL #3#'"
+        if pattern and pattern:find("#1#",1,true) and pattern:find("#2#",1,true) and pattern:find("#3#",1,true) then
+            mq.event("Lifeline6723",pattern,joined)
+        end
+        if pattern~=english then mq.event("LifelineJoined",english,joined) end
+    end
+    return host
+end

@@ -1,0 +1,6 @@
+/checks/
+/node_modules/
+/lifeline-*.zip
+/release/
+*.key
+*.secret

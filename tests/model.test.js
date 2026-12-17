@@ -1,0 +1,523 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const Lifeline = require("../model.js");
+
+function rehearsal() {
+  let ms = 10000;
+  const chain = new Lifeline(() => ms);
+  return { chain, advance: delta => { ms += delta; } };
+}
+
+test("pause preserves the remainder and a missed call waits for a manual action", () => {
+  const { chain, advance } = rehearsal();
+  chain.run();
+  advance(1100);
+  chain.pause();
+  advance(9000);
+  assert.equal(chain.mode, "paused");
+  assert.equal(chain.remaining, 1900);
+  chain.run();
+  advance(1899);
+  assert.equal(chain.tick(), false);
+  advance(1);
+  assert.equal(chain.tick(), true);
+  const count = chain.events.length;
+  advance(30000);
+  chain.run();
+  assert.equal(chain.tick(), false);
+  assert.equal(chain.events.length, count);
+  assert.equal(chain.mode, "missed");
+  assert.equal(chain.remaining, 0);
+  assert.equal(chain.active, "Liora");
+  assert.equal(chain.press(chain.draft("Liora", "heal")), "");
+  assert.equal(chain.active, "Aldren");
+  assert.equal(chain.mode, "running");
+  assert.equal(chain.remaining, 3000);
+});
+
+test("emergency only calls for help, skip advances one slot, and rotation wraps", () => {
+  const { chain, advance } = rehearsal();
+  chain.run();
+  advance(750);
+  const emergency = chain.draft("Liora", "emergency");
+  assert.equal(emergency.lines.length, 1);
+  assert.match(emergency.lines[0], /^\/rsay Emergency on Thorne/);
+  assert.equal(chain.press(emergency), "");
+  assert.equal(chain.events[0].text, emergency.lines[0]);
+  assert.equal(chain.remaining, 2250);
+  for (const name of chain.order) {
+    assert.equal(chain.active, name);
+    const skip = chain.draft(name, "skip");
+    assert.equal(skip.lines.length, 1);
+    assert.ok(skip.lines[0].includes(chain.next + " next in 3.0s"));
+    assert.equal(chain.press(skip), "");
+    assert.equal(chain.remaining, 3000);
+  }
+  assert.equal(chain.active, "Liora");
+});
+
+test("an unavailable healer holds the chain and a ready backup covers only one slot", () => {
+  const { chain } = rehearsal();
+  chain.run();
+  chain.setStatus("Brom", "Out of mana");
+  assert.equal(chain.mode, "running");
+  chain.setStatus("Liora", "Out of mana");
+  chain.cover();
+  chain.run();
+  assert.equal(chain.mode, "paused");
+  assert.equal(chain.active, "Liora");
+  assert.ok(chain.press(chain.draft("Liora", "heal")));
+  chain.setStatus("Brom", "Ready");
+  chain.cover();
+  assert.equal(chain.active, "Brom");
+  assert.equal(chain.scheduled, "Liora");
+  assert.equal(chain.next, "Aldren");
+  chain.run();
+  const cover = chain.draft("Brom", "heal", "Liora");
+  assert.notEqual(cover.label, chain.draft("Brom", "heal", "Mira").label);
+  assert.ok(cover.label.length <= 15);
+  assert.match(cover.lines[2], /Brom casting .*Aldren next/);
+  assert.equal(chain.press(cover), "");
+  assert.equal(chain.active, "Aldren");
+  assert.equal(chain.covering, false);
+  chain.setStatus("Nysera", "Offline");
+  assert.equal(chain.press(chain.draft("Aldren", "heal")), "");
+  assert.equal(chain.mode, "paused");
+  assert.equal(chain.press(chain.draft("Nysera", "skip")), "");
+  assert.equal(chain.active, "Caelis");
+});
+
+test("reassigning healers updates the rotation and preserves a minimum pair", () => {
+  const { chain } = rehearsal();
+  assert.equal(chain.assign("Liora", "Backup", ""), false);
+  assert.equal(chain.assign("Elowen", "Tank", ""), false);
+  assert.equal(chain.assign("Brom", "Group", "Group 2"), true);
+  assert.equal(chain.member("Brom").note, "Group 2");
+  assert.equal(chain.backup, undefined);
+  assert.equal(chain.assign("Liora", "Backup", ""), true);
+  assert.equal(chain.backup.name, "Liora");
+  assert.equal(chain.assign("Aldren", "Other", "Cures"), true);
+  assert.equal(chain.assign("Mira", "Group", "Group 4"), true);
+  assert.equal(chain.assign("Caelis", "Group", "Group 5"), false);
+  assert.deepEqual(chain.order, ["Nysera", "Caelis"]);
+  assert.equal(chain.assign("Brom", "Tank", ""), true);
+  assert.deepEqual(chain.order, ["Nysera", "Caelis", "Brom"]);
+});
+
+test("settings and order control exact targeting, spell, channel, and next call", () => {
+  const { chain } = rehearsal();
+  chain.run();
+  const plan = { spell: "Light of Dawn", target: "Venn", channel: "Group", interval: 2.5 };
+  chain.configure(plan, [...chain.order].reverse());
+  assert.equal(chain.mode, "idle");
+  assert.equal(chain.remaining, 2500);
+  assert.equal(chain.active, "Mira");
+  assert.deepEqual(chain.draft("Mira", "heal").lines, [
+    "/target pc =Venn",
+    '/cast "=Light of Dawn"',
+    "/gsay Mira casting Light of Dawn on Venn - Caelis next in 2.5s"
+  ]);
+  chain.configure({ ...plan, channel: "Tell next" }, chain.order);
+  assert.match(chain.draft("Liora", "skip").lines[0], /^\/tell Mira .*Mira next/);
+});
+
+test("save, place and press are separate per-healer actions with no overwrites", () => {
+  const { chain } = rehearsal();
+  const liora = chain.member("Liora");
+  const first = chain.draft("Liora", "heal");
+  const second = chain.draft("Aldren", "heal");
+  assert.equal(chain.free("Liora"), 3);
+  assert.equal(chain.save(first, 2), false);
+  assert.equal(chain.save(first, 3), true);
+  assert.equal(chain.save(chain.draft("Liora", "skip"), 3), false);
+  assert.equal(chain.free("Aldren"), 3);
+  assert.equal(chain.place("Aldren", 3, 0), false);
+  assert.equal(chain.save(second, 3), true);
+  assert.ok(liora.bar.every(value => value === null));
+  assert.equal(chain.place("Liora", 3, 0), true);
+  assert.equal(chain.place("Liora", 3, 0), false);
+  assert.equal(chain.member("Aldren").bar[0], null);
+  assert.ok(chain.press(second));
+  assert.equal(chain.active, "Liora");
+  assert.equal(chain.press(liora.socials[liora.bar[0]]), "");
+  assert.equal(chain.active, "Aldren");
+  assert.equal(chain.mode, "idle");
+});
+
+test("full social lists and stale reviews fail closed", () => {
+  const { chain } = rehearsal();
+  const draft = chain.draft("Liora", "heal");
+  chain.member("Aldren").socials.fill(chain.draft("Aldren", "heal"));
+  assert.equal(chain.free("Aldren"), -1);
+  assert.equal(chain.save(chain.draft("Aldren", "skip"), -1), false);
+  assert.equal(chain.save(draft, 3), true);
+  chain.configure({ ...chain.plan, target: "Venn" }, chain.order);
+  assert.equal(chain.valid(draft), false);
+  assert.equal(chain.save(draft, 4), false);
+  assert.equal(chain.place("Liora", 3, 0), false);
+  assert.ok(chain.press(draft));
+  assert.equal(chain.active, "Liora");
+  const revised = chain.draft("Liora", "heal");
+  chain.configure(chain.plan, [...chain.order].reverse());
+  assert.equal(chain.valid(revised), false);
+});
+
+test("staggered timing waits on missed turns and relay advances only after a manual call", () => {
+  const { chain, advance } = rehearsal();
+  chain.configure({ ...chain.plan, style: "stagger", spell: "Greater Healing", interval: 2 }, chain.order);
+  chain.run();
+  advance(4000);
+  assert.equal(chain.tick(), true);
+  assert.equal(chain.active, "Liora");
+  assert.ok(chain.events.every(e => !e.text.includes("/cast")));
+  const heal = chain.draft("Liora", "heal");
+  assert.match(heal.lines[2], /Greater Healing.*Aldren next in 2.0s/);
+  chain.configure({ ...chain.plan, style: "relay" }, chain.order);
+  assert.equal(chain.valid(heal), false);
+  chain.run();
+  advance(10000);
+  assert.equal(chain.mode, "idle");
+  assert.equal(chain.tick(), false);
+  const call = chain.draft("Liora", "heal");
+  assert.deepEqual(call.lines, ["/rsay Liora handing off Thorne - Aldren next"]);
+  assert.equal(chain.press(call), "");
+  assert.equal(chain.active, "Aldren");
+  assert.ok(chain.events.every(e => !e.text.includes("/cast")));
+});
+
+test("on-demand heals stay local to one player and cannot start a chain or retarget a group", () => {
+  const { chain, advance } = rehearsal();
+  for (const style of ["tank", "group", "spot", "hot", "cure"]) {
+    const { spell } = Lifeline.styles[style];
+    chain.configure({ ...chain.plan, style, spell }, [...chain.order].reverse());
+    chain.run();
+    chain.cover();
+    advance(10000);
+    assert.equal(chain.tick(), false);
+    assert.equal(chain.mode, "idle");
+    assert.equal(chain.active, "Liora");
+    assert.equal(chain.valid(chain.draft("Liora", "skip")), false);
+    const item = chain.draft("Liora", "heal");
+    const expected = [`/cast "=${spell}"`];
+    if (style === "tank") expected.unshift("/target pc =Thorne");
+    assert.deepEqual(item.lines, expected);
+    const before = chain.events.filter(e => e.text.includes("/cast")).length;
+    assert.equal(chain.press(item), "");
+    assert.equal(chain.active, "Liora");
+    assert.equal(chain.press(chain.draft("Liora", "emergency")), "");
+    assert.equal(chain.events.filter(e => e.text.includes("/cast")).length, before + 1);
+  }
+});
+
+test("distribution carries a plan revision, requires manual replies and never invokes a button", () => {
+  const { chain } = rehearsal();
+  const { revision } = chain;
+  chain.setStatus("Mira", "Offline");
+  assert.equal(chain.distribute("/cast"), false);
+  assert.equal(chain.distribute("Channel 11"), false);
+  assert.equal(chain.distribute("Tells"), true);
+  assert.equal(chain.recipients.length, 6);
+  assert.equal(chain.syncStatus("Mira"), "Not sent");
+  assert.equal(chain.syncStatus("Brom"), "Pending");
+  assert.equal(chain.syncStatus("Elowen"), "Not sent");
+  assert.deepEqual(chain.member("Aldren").offer, { revision, route: "Tells", status: "Pending" });
+  assert.equal(chain.respond("Aldren", revision, "Ready"), false);
+  assert.equal(chain.respond("Aldren", revision, "Accepted", "/cast"), false);
+  assert.equal(chain.respond("Aldren", revision, "Accepted", "Remedy", "Liora"), false);
+  assert.equal(chain.respond("Aldren", revision, "Accepted", "Remedy"), true);
+  assert.equal(chain.respond("Aldren", revision, "Ready"), true);
+  assert.equal(chain.respond("Aldren", revision, "Accepted"), false);
+  assert.equal(chain.respond("Nysera", revision, "Declined"), true);
+  assert.equal(chain.respond("Brom", revision, "Accepted", "Complete Heal", "Aldren"), true);
+  assert.match(chain.draft("Brom", "heal", "Aldren").lines[2], /Brom casting .*Nysera next/);
+  assert.match(chain.draft("Aldren", "heal").lines[1], /Remedy/);
+  assert.match(chain.draft("Liora", "heal").lines[1], /Complete Heal/);
+  assert.equal(chain.syncStatus("Nysera"), "Declined");
+  chain.setStatus("Mira", "Ready");
+  for (const route of ["Raid", "Group", "Channel 10"]) {
+    assert.equal(chain.distribute(route), true);
+    assert.equal(chain.member("Mira").offer.route, route);
+    assert.equal(chain.syncStatus("Aldren"), "Ready");
+    assert.equal(chain.syncStatus("Nysera"), "Pending");
+  }
+  assert.ok(chain.people.every(p => p.socials.every(s => !s) && p.bar.every(s => s === null)));
+  assert.ok(chain.events.every(e => !e.text.includes("/cast")));
+  assert.equal(chain.active, "Liora");
+});
+
+test("an order edit invalidates every old approval and social even for unchanged neighbors", () => {
+  const { chain } = rehearsal();
+  chain.distribute("Group");
+  const prior = chain.revision;
+  chain.respond("Liora", prior, "Accepted");
+  chain.respond("Liora", prior, "Ready");
+  const item = chain.draft("Liora", "heal");
+  assert.ok(chain.save(item, 3));
+  assert.ok(chain.place("Liora", 3, 2));
+  chain.configure({ ...chain.plan }, chain.order);
+  assert.equal(chain.syncStatus("Liora"), "Ready");
+  chain.configure(chain.plan, ["Liora", "Aldren", "Caelis", "Nysera", "Mira"]);
+  assert.equal(chain.revision, prior + 1);
+  assert.deepEqual(chain.draft("Liora", "heal").lines, item.lines);
+  assert.ok(chain.recipients.every(name => chain.syncStatus(name) === "Needs update"));
+  assert.ok(chain.press(item));
+  assert.equal(chain.valid(item), false);
+  assert.equal(chain.active, "Liora");
+  chain.distribute("Raid");
+  assert.equal(chain.respond("Liora", prior, "Accepted"), false);
+  assert.equal(chain.syncStatus("Liora"), "Pending");
+  chain.assign("Brom", "Group", "Group 3");
+  assert.equal(chain.syncStatus("Liora"), "Needs update");
+  assert.equal(chain.recipients.includes("Brom"), false);
+});
+
+test("a shared personal heal stays on the accepting character without a rotation", () => {
+  const { chain } = rehearsal();
+  chain.configure({ ...chain.plan, style: "group", spell: "Word of Healing", channel: "Silent" }, chain.order);
+  assert.ok(chain.distribute("Raid"));
+  assert.ok(!chain.recipients.includes("Brom"));
+  assert.equal(chain.valid(chain.draft("Mira", "heal")), false);
+  assert.equal(chain.respond("Mira", chain.revision, "Accepted", "Remedy"), false);
+  assert.ok(chain.respond("Mira", chain.revision, "Accepted"));
+  assert.equal(chain.active, "Liora");
+  chain.player = "Mira";
+  assert.equal(chain.active, "Mira");
+  assert.equal(chain.valid(chain.draft("Mira", "emergency")), false);
+  assert.equal(chain.press(chain.draft("Mira", "heal")), "");
+  assert.equal(chain.events[0].text, 'Mira · /cast "=Word of Healing"');
+  assert.equal(chain.active, "Mira");
+  chain.configure({ ...chain.plan, style: "cch", spell: "Complete Heal" }, chain.order);
+  assert.equal(chain.draft("Liora", "heal").lines.length, 2);
+  assert.equal(chain.press(chain.draft("Liora", "skip")), "");
+  assert.equal(chain.events[0].text, "Liora skipped locally.");
+  assert.equal(chain.configure({ ...chain.plan, style: "relay" }, chain.order), false);
+});
+
+test("no downtime rounds cumulative boundaries, keeps the full cycle and never casts on expiry", () => {
+  const { chain, advance } = rehearsal();
+  const plan = { ...chain.plan, style: "continuous", cast: 10, recovery: 2.5, recast: 0, buffer: 0 };
+  assert.ok(chain.configure(plan, chain.order));
+  assert.equal(chain.plan.interval, 2.5);
+  assert.equal(chain.cycle, 12.5);
+  chain.setStatus("Nysera", "Out of mana");
+  assert.equal(chain.cycle, 12.5);
+  chain.assign("Mira", "Group", "Group 6");
+  chain.assign("Caelis", "Other", "Cures");
+  assert.deepEqual(chain.plan.gaps, [4.167, 4.167, 4.166]);
+  assert.equal(chain.offset("Nysera"), 8.334);
+  assert.equal(chain.remaining, 4166);
+  assert.ok(chain.configure({ ...plan, recast: 3, buffer: .5 }, chain.order));
+  assert.equal(chain.cycle, 13.5);
+  assert.equal(chain.configure({ ...plan, cast: .1, recovery: .1 }, chain.order), false);
+  chain.run();
+  advance(5000);
+  assert.ok(chain.tick());
+  assert.equal(chain.active, "Liora");
+  assert.ok(chain.events.every(e => !e.text.includes("/cast")));
+});
+
+test("paired lanes advance and expire independently and cannot share the backup at once", () => {
+  const { chain, advance } = rehearsal();
+  const plan = { ...chain.plan, style: "paired", interval: 5 };
+  assert.equal(chain.configure(plan, chain.order.slice(0, 3)), false);
+  assert.ok(chain.configure(plan, chain.order));
+  assert.equal(chain.next, "Nysera");
+  assert.equal(chain.cycle, 15);
+  assert.equal(chain.after("Caelis"), "Aldren");
+  chain.run();
+  advance(2000);
+  chain.lane = 1;
+  chain.run();
+  assert.equal(chain.active, "Aldren");
+  assert.equal(chain.cycle, 10);
+  advance(3100);
+  assert.ok(chain.tick());
+  assert.equal(chain.mode, "running");
+  assert.equal(chain.remaining, 1900);
+  chain.cover();
+  chain.lane = 0;
+  assert.equal(chain.mode, "missed");
+  chain.cover();
+  assert.equal(chain.active, "Liora");
+  assert.equal(chain.press(chain.draft("Brom", "skip", "Aldren")), "");
+  assert.equal(chain.active, "Caelis");
+  assert.equal(chain.press(chain.draft("Liora", "heal")), "");
+  assert.equal(chain.active, "Nysera");
+  assert.equal(chain.remaining, 5000);
+});
+
+test("alternating targets wrap and staggered delays follow each outgoing healer", () => {
+  const { chain } = rehearsal();
+  const plan = { ...chain.plan, style: "alternate", second: "Kael", channel: "Raid" };
+  assert.equal(chain.configure(plan, chain.order), false);
+  assert.ok(chain.configure(plan, chain.order.slice(0, 4), "Mira"));
+  assert.equal(chain.member("Mira").role, "Group");
+  for (const target of ["Thorne", "Kael", "Thorne", "Kael", "Thorne"]) {
+    const item = chain.draft(chain.active, "heal");
+    assert.equal(chain.target, target);
+    assert.equal(item.lines[0], "/target pc =" + target);
+    assert.ok(item.lines[2].startsWith("/rsay "));
+    assert.equal(chain.press(item), "");
+  }
+  const stagger = { ...chain.plan, style: "stagger", gaps: [2.5, 3, 3.5, 3] };
+  assert.ok(chain.configure(stagger, chain.order));
+  assert.equal(chain.offset("Caelis"), 9);
+  assert.equal(chain.cycle, 12);
+  assert.match(chain.draft("Liora", "heal").lines[2], /2\.5s$/);
+  assert.equal(chain.press(chain.draft("Liora", "skip")), "");
+  assert.equal(chain.remaining, 2500);
+  assert.equal(chain.configure({ ...stagger, gaps: [3] }, chain.order), false);
+});
+
+test("joined call channels use each healer's number independently of the distribution route", () => {
+  const { chain } = rehearsal();
+  const plan = { ...chain.plan, channel: "Joined channel", channelNumber: 6, channelName: "RaidHeals" };
+  assert.equal(chain.configure({ ...plan, channelName: "Heals:password" }, chain.order), false);
+  assert.equal(chain.configure({ ...plan, channelNumber: 11 }, chain.order), false);
+  assert.ok(chain.configure(plan, chain.order));
+  chain.distribute("Channel 9");
+  assert.equal(chain.respond("Aldren", chain.revision, "Accepted", "Remedy", "Aldren", 0), false);
+  assert.ok(chain.respond("Aldren", chain.revision, "Accepted", "Remedy", "Aldren", 10));
+  assert.equal(chain.member("Aldren").offer.route, "Channel 9");
+  assert.equal(chain.callLabel("Aldren"), "/10 RaidHeals");
+  assert.match(chain.draft("Aldren", "heal").lines.at(-1), /^\/10 Aldren .*Nysera next/);
+  assert.match(chain.draft("Liora", "skip").lines[0], /^\/6 Liora skipping/);
+  assert.match(chain.draft("Aldren", "emergency").lines[0], /^\/10 Emergency/);
+});
+
+test("manual social export has at most one player-initiated gem request, no targeting and no active actions", () => {
+  const { chain } = rehearsal();
+  const profile = { gem: 12, target: "Velora", healer: "Dawn", next: "Ari", number: 2 };
+  const plain = (type, values = profile) => chain.plainSocial("Liora", type, "Liora", values);
+  assert.deepEqual(plain("heal"), ["/cast 12", "/rsay Dawn casting on Velora - Ari next in 3.0s"]);
+  for (const gem of [0, 13, 1.2, "1\n/cast 2", undefined]) assert.deepEqual(plain("heal", { ...profile, gem }), []);
+  for (const key of ["healer", "target", "next"]) assert.deepEqual(plain("heal", { ...profile, [key]: "/cast 4" }), []);
+  chain.configure({ ...chain.plan, channel: "Tell next" }, chain.order);
+  assert.deepEqual(plain("skip"), ["/tell Ari Dawn skipping Velora - Ari next in 3.0s"]);
+  assert.deepEqual(plain("emergency"), ["/tell Ari Dawn needs extra heals on Velora"]);
+  assert.deepEqual(chain.plainSocial("Brom", "heal", "Liora", { ...profile, gem: 4 }),
+    ["/cast 4", "/tell Ari Dawn casting on Velora - Ari next in 3.0s"]);
+  chain.configure({ ...chain.plan, channel: "Joined channel", channelName: "Healing", channelNumber: 6 }, chain.order);
+  assert.ok(plain("heal")[1].startsWith("/2 "));
+  assert.deepEqual(plain("heal", { ...profile, number: -1 }), []);
+  for (const [style, preset] of Object.entries(Lifeline.styles)) {
+    const plan = { ...chain.plan, style, channel: "Group", second: "Kael", cast: 10, recovery: 2.5, recast: 0, buffer: 0 };
+    assert.ok(chain.configure(plan, chain.order.slice(0, 4)));
+    for (const kind of ["heal", "skip", "emergency"]) {
+      const lines = plain(kind);
+      assert.ok(lines.length <= 2);
+      assert.equal(lines.filter(line => line === "/cast 12").length, kind === "heal" && !preset.callsOnly ? 1 : 0);
+      assert.ok(lines.every(line => /^\/(cast 12$|gsay )/.test(line)));
+    }
+  }
+  assert.ok(chain.people.every(p => !p.offer && p.socials.every(s => s === null)));
+  assert.ok(chain.events.every(e => !e.text.includes("/cast")));
+});
+
+test("Sentinel is opt-in and drops alerts while absent or paused without delaying the rehearsal", () => {
+  const { chain, advance } = rehearsal();
+  assert.equal(chain.alerts.enabled, false);
+  for (const state of ["Off", "Absent", "Paused"]) {
+    chain.reset();
+    if (state !== "Off") chain.setAlerts({ ...chain.alerts, enabled: true, service: state });
+    chain.run();
+    advance(2300);
+    chain.tick();
+    assert.equal(chain.notice, null);
+    advance(700);
+    assert.ok(chain.tick());
+    assert.equal(chain.mode, "missed");
+    assert.equal(chain.notice, null);
+  }
+  assert.ok(chain.setAlerts({ ...chain.alerts, service: "Available" }));
+  chain.tick();
+  assert.equal(chain.notice, null);
+  assert.equal(chain.active, "Liora");
+  assert.ok(chain.events.every(e => !e.text.includes("/cast")));
+});
+
+test("Sentinel cues the local turn and once in its last second, and reports missed turns in that lane", () => {
+  const { chain, advance } = rehearsal();
+  chain.setAlerts({ ...chain.alerts, enabled: true, style: "Banner + voice" });
+  chain.run();
+  assert.equal(chain.notice.kind, "turn");
+  assert.equal(chain.notice.style, "Banner + voice");
+  advance(1999);
+  chain.tick();
+  assert.equal(chain.notice.kind, "turn");
+  advance(1);
+  chain.tick();
+  assert.equal(chain.notice.kind, "due");
+  const due = chain.notice;
+  advance(900);
+  chain.tick();
+  assert.equal(chain.notice, due);
+  advance(100);
+  chain.tick();
+  assert.equal(chain.notice.kind, "missed");
+  assert.equal(chain.active, "Liora");
+  assert.ok(chain.events.every(e => !e.text.includes("/cast")));
+  chain.press(chain.draft("Liora", "skip"));
+  advance(2000);
+  chain.tick();
+  assert.equal(chain.notice, null);
+  advance(1000);
+  chain.tick();
+  assert.match(chain.notice.text, /Aldren/);
+  chain.configure({ ...chain.plan, interval: 1 }, chain.order);
+  chain.run();
+  advance(900);
+  chain.tick();
+  assert.equal(chain.notice.kind, "turn");
+  chain.reset();
+  chain.setAlerts({ ...chain.alerts, turn: false, due: false });
+  chain.run();
+  advance(1200);
+  chain.tick();
+  assert.equal(chain.notice, null);
+});
+
+test("Sentinel backup and SOS cues follow the simulated listener, lane and chat destination", () => {
+  const { chain } = rehearsal();
+  chain.configure({ ...chain.plan, style: "paired", interval: 5, channel: "Tell next" }, chain.order);
+  chain.setAlerts({ ...chain.alerts, enabled: true, listener: "Nysera" });
+  chain.run();
+  chain.press(chain.draft("Aldren", "emergency"));
+  chain.press(chain.draft("Nysera", "emergency"));
+  chain.press(chain.draft("Mira", "emergency"));
+  assert.equal(chain.notice, null);
+  chain.press(chain.draft("Liora", "emergency"));
+  assert.equal(chain.notice.kind, "sos");
+  assert.equal(chain.active, "Liora");
+  chain.setAlerts({ ...chain.alerts, listener: "Brom" });
+  chain.cover();
+  assert.equal(chain.notice.kind, "cover");
+  chain.reset();
+  chain.setAlerts({ ...chain.alerts, cover: false });
+  chain.run();
+  chain.cover();
+  assert.equal(chain.notice, null);
+});
+
+test("Sentinel flags a new incoming plan and alerts the lead only after every peer is ready", () => {
+  const { chain } = rehearsal();
+  chain.setAlerts({ ...chain.alerts, listener: "Aldren", enabled: true });
+  chain.distribute("Group");
+  assert.equal(chain.notice.kind, "offer");
+  chain.setAlerts({ ...chain.alerts, listener: "Liora" });
+  for (const name of chain.order.slice(1)) {
+    chain.respond(name, chain.revision, "Accepted");
+    chain.respond(name, chain.revision, "Ready");
+    assert.equal(chain.notice, null);
+  }
+  chain.respond("Brom", chain.revision, "Accepted", "Complete Heal", "Mira");
+  chain.respond("Brom", chain.revision, "Ready");
+  assert.equal(chain.notice.kind, "ready");
+  assert.ok(chain.people.every(p => p.socials.every(s => s === null)));
+  chain.setAlerts({ ...chain.alerts, listener: "Mira", offer: false });
+  chain.configure({ ...chain.plan, target: "Kael" }, chain.order);
+  chain.distribute("Tells");
+  assert.equal(chain.notice, null);
+});

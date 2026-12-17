@@ -1,0 +1,331 @@
+-- Hotkey proposals carry typed plan fields, never commands, key bindings or social slots.
+-- A short checksum detects chat damage. The receiving player decides whom to trust.
+local prefix = "[LL SY1] "
+local partSize, maxParts, lifetime = 144, 7, 180000
+local function name(s)
+    return type(s)=="string" and #s<=32 and s:match("^[A-Za-z]+$")
+end
+local function eq(a,b) return a:lower()==b:lower() end
+local function ms(n) return tostring(math.floor(n*1000+0.5)) end
+local function encode(p)
+    local c=p.c
+    local timed = c.preset=="No downtime CCH"
+    local s=table.concat({
+        c.style,c.preset,c.channel,p.aim=="tank" and c.target or "",
+        c.preset=="Alternating tanks" and c.second or "", table.concat(p.members,","),
+        p.chain and c.backup or "", p.relay and "" or c.spell, ms(c.interval),
+        c.style=="Staggered CCH" and c.gaps or "", c.preset=="Paired CCH" and c.lane or 1,
+        timed and ms(c.cast) or "0",timed and ms(c.recovery) or "0",
+        timed and ms(c.recast) or "0",timed and ms(c.buffer) or "0"
+    },"|")
+    return (s:gsub(" ","_"))
+end
+local function safe(s)
+    return #s>0 and #s<=maxParts*partSize and s:match("^[A-Za-z0-9_.,'|:@%-]+$")
+end
+local function decode(engine,raw,me)
+    if not safe(raw) then return end
+    local f={}
+    for v in (raw.."|"):gmatch("([^|]*)|") do
+        f[#f+1]=(#f==2 and v:sub(1,1)=="@") and v or v:gsub("_"," ")
+    end
+    if #f~=15 then return end
+    for i=9,15 do
+        if i~=10 and not f[i]:match("^%d%d?%d?%d?%d?%d?%d?$") then return end
+    end
+    local c={style=f[1],preset=f[2],channel=f[3],target=f[4],second=f[5],order=f[6],backup=f[7],
+        spell=f[8],interval=tonumber(f[9])/1000,gaps=f[10],lane=tonumber(f[11])}
+    if c.preset=="No downtime CCH" then
+        c.cast,c.recovery,c.recast,c.buffer=f[12]/1000,f[13]/1000,f[14]/1000,f[15]/1000
+    end
+    local p=engine.parse(c,me)
+    if p and encode(p)==raw then return p end
+end
+
+local function assignments(p)
+    local names={table.unpack(p.members)}
+    if p.chain and p.c.backup~="" then names[#names+1]=p.c.backup end
+    return names
+end
+local function assigned(p,me)
+    for _,who in ipairs(assignments(p)) do if eq(who,me) then return true end end
+end
+local function row(p,who)
+    local r={name=who,role="Direct",next="",target=p.aim=="tank" and p.c.target or p.aim}
+    if not p.chain then return r end
+    r.role="Cover"
+    for i,member in ipairs(p.order) do
+        if eq(who,member) then
+            r.role=(p.lane and (p.lane==1 and "A" or "B") or "#")..i
+            r.next=p.order[i%#p.order+1]
+            r.target=p.targets[i]
+            if p.timed then r.offset=p.offsets[i] end
+            break
+        end
+    end
+    return r
+end
+local function drafts(engine,c,me)
+    local test=engine.new({me=me},c)
+    local list={}
+    for _,kind in ipairs({"heal","skip","sos"}) do
+        local d=test.draft(kind)
+        if d then list[#list+1]=d end
+    end
+    return list
+end
+local function numbered(route)
+    if type(route)~="string" then return end
+    local n,label=route:match("^/(%d+) ([a-zA-Z0-9_%-]+)$")
+    if n and #label<=64 and tonumber(n)>=1 and tonumber(n)<=10 and tostring(tonumber(n))==n then
+        return "/"..n.." "
+    end
+end
+local function validRoute(route)
+    return route=="Raid" or route=="Group" or route=="Tells" or numbered(route)
+end
+
+return function(engine,host,state)
+    local me=host.me
+    local sync={}
+    local current,raw,digest,revision,board
+    local sent,queue,offer,accepted
+    local trusted,partial,latest="",{},{}
+    local nextSend,lastVersion=0,0
+    local message="Review your saved plan before sharing."
+    local function report(text) message=text return false end
+    local function dismiss()
+        offer,state.inbox=nil,nil
+    end
+    function sync.cancel()
+        if queue then report("Sharing stopped. Resend to reach missing healers.") end
+        queue,partial=nil,{}
+    end
+    function sync.leave()
+        sync.cancel()
+        dismiss()
+    end
+    local function refresh()
+        if revision==state.revision then return end
+        revision=state.revision
+        current=engine.parse(state.config,me)
+        raw=current and encode(current)
+        digest=raw and engine.tag(raw)
+        if queue and queue.raw~=raw then sync.cancel() end
+        if accepted and accepted.raw~=raw then accepted=nil end
+        board={}
+        if not current then return end
+        for _,who in ipairs(assignments(current)) do
+            local p=current.lane and engine.parse(current.c,who) or current
+            board[#board+1]=row(p,who)
+        end
+    end
+    local function activeSender(sender,route)
+        if trusted~="" then return eq(sender,trusted) end
+        return route=="Group" or state.roster and state.roster[sender:lower()]
+    end
+    local function prune()
+        local now=host.now()
+        for k,v in pairs(partial) do if v.expires<=now then partial[k]=nil end end
+        if offer and offer.expires<=now then dismiss() report("Offer expired. Ask for a resend.") end
+    end
+    local function view()
+        refresh()
+        prune()
+        local recipients=0
+        for _,r in ipairs(board) do
+            local entry=sent and sent.status[r.name:lower()]
+            if eq(r.name,me) then r.status="Local"
+            else
+                recipients=recipients+1
+                r.status=not sent and "Unsent" or sent.raw~=raw and "Needs update" or entry or "Unsent"
+            end
+        end
+        return {rows=board,recipients=recipients,id=digest,offer=offer,accepted=accepted,
+            trusted=trusted,message=message,route=sent and sent.route,
+            updated=sent and sent.raw~=raw,version=sent and sent.version,
+            warning=current and current.warning, cycle=current and current.cycle,
+            queued=queue and #queue.lines or 0,channel=queue and numbered(queue.route) and queue.route}
+    end
+
+    -- Only a local Distribute press creates this queue. It holds plan messages exclusively.
+    local function distribute(route,id)
+        refresh()
+        if not current or id~=digest or queue or not validRoute(route) or not host.present() then
+            return report("Plan or channel changed. Review again.")
+        end
+        if not safe(raw) or not decode(engine,raw,me) then return report("Cannot share these fields. Check names and spell.") end
+        if not host.canSend(route) then return report("Join the selected group or raid first.") end
+        local destinations,peers={},{}
+        for _,r in ipairs(board) do
+            if not eq(r.name,me) then
+                peers[r.name:lower()]="Pending"
+                if route=="Tells" then destinations[#destinations+1]="/tell "..r.name.." " end
+            end
+        end
+        if not next(peers) then return report("Add other healers in Setup first.") end
+        if route~="Tells" then
+            destinations[1]=numbered(route) or (route=="Group" and "/gsay " or "/rsay ")
+        end
+        if not sent or sent.raw~=raw then
+            lastVersion=math.max(lastVersion+1,host.epoch and host.epoch() or os.time())
+            sent={version=lastVersion,status=peers,raw=raw}
+        end
+        sent.route=route
+        local total=math.ceil(#raw/partSize)
+        local lines={}
+        for _,to in ipairs(destinations) do
+            for i=1,total do
+                local chunk=raw:sub((i-1)*partSize+1,i*partSize)
+                lines[#lines+1]=to..prefix..("P %s %d %s %d/%d %s"):format(me,sent.version,digest,i,total,chunk)
+            end
+        end
+        queue={route=route,lines=lines,raw=raw,expires=host.now()+math.max(lifetime,#lines*1600+10000)}
+        message="Sharing via "..route..". Replies arrive by tell."
+        return true
+    end
+    function sync.pulse(verified)
+        if offer and offer.expires<=host.now() then prune() end
+        if not queue then return end
+        refresh()
+        if not queue then return end
+        if not host.present() or not host.canSend(queue.route) or host.now()>=queue.expires then
+            sync.cancel()
+            return
+        end
+        -- Only the Modern window can verify a joined channel's current local number.
+        if numbered(queue.route) then
+            if not verified then return end
+            if verified~=queue.route then sync.cancel() return end
+        end
+        if host.now()<nextSend then return end
+        nextSend=host.now()+1250
+        if host.send(table.remove(queue.lines,1))==false then sync.cancel() return end
+        if #queue.lines==0 then
+            queue=nil
+            message="Share requested. Check responses or resend if chat was filtered."
+        end
+    end
+
+    local function acknowledge(sender,route,body)
+        if route~="Tells" or not sent or sent.raw~=raw then return end
+        local to,version,id,status=body:match("^A (%a+) (%d+) (%x+) (%a+)$")
+        if not to or not eq(me,to) or version~=tostring(sent.version) or digest~=id then return end
+        local previous=sent.status[sender:lower()]
+        if not previous then return end
+        if status=="Accepted" or status=="Ready" or status=="Declined" then
+            if status=="Accepted" and previous=="Ready" then return end
+            sent.status[sender:lower()]=status
+            if state.alert and status=="Ready" and previous~="Ready" then
+                for _,value in pairs(sent.status) do if value~="Ready" then return end end
+                state.alert("ready")
+            end
+        end
+    end
+    function sync.receive(sender,route,line)
+        if not name(sender) or eq(sender,me) or not validRoute(route) or type(line)~="string"
+            or #line>232 or line:sub(1,#prefix)~=prefix or not host.present() then return end
+        refresh()
+        prune()
+        local body=line:sub(#prefix+1)
+        if body:sub(1,2)=="A " then return acknowledge(sender,route,body) end
+        if not activeSender(sender,route) or (offer and not eq(offer.sender,sender)) then return end
+        local from,version,id,i,n,chunk=body:match("^P (%a+) (%d+) (%x+) (%d)/(%d) (.+)$")
+        if not from or not eq(sender,from) or #id~=8 or #version>10 or not safe(chunk) then return end
+        version,i,n=tonumber(version),tonumber(i),tonumber(n)
+        if version==0 or i<1 or i>n or n>maxParts or #chunk>partSize or (i<n and #chunk~=partSize) then return end
+        local key=sender:lower()
+        local last=latest[key]
+        if last and (version<last.version or version==last.version and id~=last.id) then return end
+        if offer and offer.version==version and offer.id==id then return end
+        local parts=partial[key]
+        if not parts or parts.version<version or (parts.version==version and parts.route~=route) then
+            parts={version=version,id=id,n=n,route=route,expires=host.now()+30000}
+            partial[key]=parts
+        end
+        if parts.version~=version or parts.id~=id or parts.n~=n then return end
+        if parts[i] and parts[i]~=chunk then partial[key]=nil return end
+        parts[i]=chunk
+        for j=1,n do if not parts[j] then return end end
+        partial[key]=nil
+        local data=table.concat(parts,"",1,n)
+        if engine.tag(data)~=id then return end
+        local plan=decode(engine,data,me)
+        if not plan or not assigned(plan,me) then return end
+        latest[key]={version=version,id=id}
+        local ticket=key.."."..version.."."..id
+        offer={sender=sender,version=version,id=id,route=route,ticket=ticket,raw=data,
+            config=plan.c,spell=plan.c.spell,slot=row(plan,me),drafts=drafts(engine,plan.c,me),cycle=plan.cycle,
+            warning=plan.warning,expires=host.now()+lifetime}
+        state.inbox=sender
+        message=sender.." shared hotkeys. Review before accepting."
+        if host.notify then host.notify(message.." Open /lifeline sync.") end
+        if state.alert then state.alert("offer",sender) end
+    end
+    local function reply(item,status)
+        local line=("/tell %s %sA %s %d %s %s"):format(item.sender,prefix,item.sender,item.version,item.id,status)
+        if host.send(line)==false then return report("Reply refused. Ask for a resend.") end
+        message=status.." reply requested for "..item.sender.."."
+        return true
+    end
+    function sync.action(action,value,extra)
+        if action=="view" then return view() end
+        if action=="send" then return distribute(value,extra) end
+        if action=="cancel" then sync.cancel() return true end
+        if action=="channel" then
+            if queue and numbered(queue.route) then sync.pulse(value or "") end
+            return
+        end
+        if action=="trust" then
+            if value~="" and not name(value) then return report("Enter one coordinator name or clear the field.") end
+            trusted,partial=value,{}
+            if offer and not activeSender(offer.sender,offer.route) then dismiss() end
+            message=trusted=="" and "Listening to raid members and group chat." or "Listening only to "..trusted.."."
+            return true
+        end
+        refresh()
+        prune()
+        if not host.present() then return report("Return to the zone first.") end
+        if action=="ready" then
+            if not accepted or accepted.ticket~=value or accepted.raw~=raw then return report("Review the current plan first.") end
+            local last=latest[accepted.sender:lower()]
+            if last and last.version>accepted.version then return report("A newer plan needs review.") end
+            if reply(accepted,"Ready") then accepted.ready=true return true end
+            return false
+        end
+        if not offer or value~=offer.ticket or not activeSender(offer.sender,offer.route) then
+            return report("Offer changed. Review the sender and buttons again.")
+        end
+        if action=="spell" and offer.config.style~="Call relay" then
+            local found=extra==offer.spell
+            for _,gem in ipairs(state.gems or {}) do if gem==extra then found=true end end
+            if not found then return report("Choose a memorized spell or the proposed spell.") end
+            local c={}
+            for k,v in pairs(offer.config) do c[k]=v end
+            c.spell=extra
+            local changed=engine.parse(c,me)
+            if not changed then return report("Check your local spell.") end
+            offer.config,offer.drafts=changed.c,drafts(engine,changed.c,me)
+            message="Check your local spell and its timing before accepting."
+            return true
+        end
+        if action=="decline" then
+            local ok=reply(offer,"Declined")
+            if ok then dismiss() end
+            return ok
+        end
+        if action~="accept" then return false end
+        local c=offer.config
+        c.groups,c.other=state.config.groups,state.config.other
+        c.follow,c.compact=extra==true,false
+        if not state.act("save",c) then return report("Save failed. The previous plan is still active.") end
+        -- A locally chosen gem changes only this player's actions. ACK the coordinator's original proposal.
+        accepted={sender=offer.sender,version=offer.version,id=offer.id,
+            raw=encode(engine.parse(c,me)),ticket=offer.ticket}
+        dismiss()
+        refresh()
+        reply(accepted,"Accepted")
+        return true
+    end
+    return sync
+end
