@@ -1,7 +1,11 @@
 -- All time is monotonic milliseconds. Time and incoming calls can only move the display.
 local M = {}
 M.styles = {"Timed CCH", "Staggered CCH", "Call relay", "Fast tank", "Group heal", "Spot heal", "HoT", "Cure"}
-M.channels = {"Raid", "Group", "Tell next", "Silent"}
+M.hidden = "Hidden UCS"
+M.channels = {"Raid", "Group", "Tell next", "Silent", M.hidden}
+-- The chat client supplies the speaker. These literals also narrow the host's chat events.
+M.calls = {heal="Healing ", skip="Skipping ", relay="Handoff for ", sos="Extra heals needed on "}
+local oldCalls = {heal="Healing on ", skip="SKIP on ", relay="CALL on ", sos=M.calls.sos}
 local function contains(list, value)
     for _, v in ipairs(list) do if v == value then return true end end
 end
@@ -64,7 +68,9 @@ function M.parse(input,me)
     if not relay and (#c.spell > 80 or not c.spell:match("^[%w][%w '%-%.:]+$")) then
         return nil, "Select a memorized heal or enter its exact name."
     end
-    if c.channel == "Tell next" and not chain then return nil, "Choose a group, raid or silent channel." end
+    if not chain and (c.channel == "Tell next" or c.channel == M.hidden) then
+        return nil, "Choose a group, raid, joined or silent channel."
+    end
     if relay and c.channel == "Silent" then return nil, "A relay needs a chat channel." end
     local order, seen = {}, {}
     for who in c.order:gmatch("[^,%s]+") do
@@ -100,6 +106,7 @@ function M.new(host, saved)
     end
     local function reset()
         e.index, e.mode, e.covering = 1, "Stopped", false
+        e.lastCall,e.lastCallTime=nil,nil
         e.warned=false
         e.left = p and ms(p.gaps[#p.order] or p.c.interval) or 0
         e.duration = e.left
@@ -166,38 +173,54 @@ function M.new(host, saved)
     local function tag()
         return M.tag(p.tag .. "|" .. e.me .. "|" .. p.c.spell)
     end
-    local function chat(kind, sender, index)
-        index = index or e.index
-        local c = p.c
-        if c.channel == "Silent" then return nil end
-        local prefix = c.channel == "Raid" and "/rsay " or c.channel == "Group" and "/gsay " or "/tell " .. nextName(index) .. " "
-        if M.joined(c.channel) then
-            -- Previews can show a logical name before the player joins. Only a resolved /n may be sent.
-            local localNumber=host.resolve and host.resolve(c.channel)
-            prefix=(localNumber or c.channel).." "
-        end
+    local function callText(kind,index,legacySender)
+        index=index or e.index
         local dest = p.aim == "tank" and tank(index) or p.aim == "group" and "group" or "current target"
-        local call = kind == "sos" and "Extra heals needed" or kind == "skip" and "SKIP" or p.relay and "CALL" or "Healing"
+        if kind=="heal" and p.relay then kind="relay" end
         local suffix = ""
         if p.chain and kind ~= "sos" then
             local fmt = ms(p.gaps[index])%100~=0 and " in %.3fs" or " in %.1fs"
             suffix = " - " .. nextName(index) .. " next" .. (p.timed and fmt:format(p.gaps[index]) or "")
         end
-        return prefix .. "[LL " .. p.tag .. "] " .. sender .. " " .. call .. " on " .. dest .. suffix
+        -- Only accept the original 0.4.0 format with its exact plan tag and speaker.
+        if legacySender then
+            return "[LL "..p.tag.."] "..legacySender.." "..oldCalls[kind]..dest..suffix
+        end
+        return M.calls[kind]..dest..suffix
+    end
+    local function chat(kind,index)
+        local channel=p.c.channel
+        if channel=="Silent" then return end
+        if channel==M.hidden then return M.hidden.."  /  "..callText(kind,index) end
+        local prefix=channel=="Raid" and "/rsay" or channel=="Group" and "/gsay" or "/tell "..nextName(index)
+        if M.joined(channel) then
+            -- Previews can show a logical name before the player joins. Only a resolved /n may be sent.
+            prefix=(host.resolve and host.resolve(channel)) or channel
+        end
+        return prefix.." "..callText(kind,index)
+    end
+    local function matchCall(body,sender,kind,index)
+        local expected=callText(kind,index)
+        if p.c.channel==M.hidden then
+            if same(body,"C1 "..p.tag.." "..expected) then return expected end
+            return
+        end
+        if same(body,expected) or (body:sub(1,1)=="[" and same(body,callText(kind,index,sender))) then
+            return expected
+        end
     end
 
     -- Incoming chat is advisory only. Match the expected sender, channel and entire current turn.
     function e.receive(sender, channel, body)
+        if not name(sender) or type(body)~="string" or type(channel)~="string" then return end
         if not p or not p.chain or not p.c.follow or not same(channel,p.c.channel) or channel == "Silent"
             or e.mode == "Stopped" or e.mode == "Paused" or same(sender,e.me) then return end
-        if not name(sender) then return end
         -- Only a named member of this lane or its backup can signal an emergency.
-        if e.alert and body:find(" Extra heals needed on ",1,true) then
+        if e.alert and body:lower():find("extra heals needed on ",1,true) then
             local slot
             for i,who in ipairs(p.order) do if same(who,sender) then slot=i break end end
             if slot or same(sender,p.c.backup) then
-                local expected=chat("sos",sender,slot):match("^.-(%[LL .+)$")
-                if same(body,expected) then e.alert("sos",tank(slot)) end
+                if matchCall(body,sender,"sos",slot) then e.alert("sos",tank(slot)) end
             end
             return
         end
@@ -213,10 +236,12 @@ function M.new(host, saved)
                 or not same(nextName(index),e.me) then return end
         elseif not same(sender,active()) then return end
         for _, kind in ipairs({"heal","skip"}) do
-            local expected = chat(kind,sender,index):match("^.-(%[LL .+)$")
-            if same(body,expected) then
-                if e.lastCall == body and host.now() - e.lastCallTime < 900 then return end
-                e.lastCall, e.lastCallTime = body, host.now()
+            local expected=matchCall(body,sender,kind,index)
+            if expected then
+                local key=sender:lower().."|"..expected
+                local now=host.now()
+                if e.lastCall == key and now - e.lastCallTime < 900 then return end
+                e.lastCall, e.lastCallTime = key,now
                 e.index=index
                 note(sender .. " called " .. nextName() .. ".")
                 advance()
@@ -228,8 +253,10 @@ function M.new(host, saved)
     function e.snapshot()
         e.tick()
         local lookup=host.lookup and host.lookup(e.config.channel)
-        if not e.visible then return {visible=false,lookup=lookup} end
+        if not e.visible then return {visible=false,lookup=lookup,ucsRoom=host.ucsRoom} end
         local s = {visible=true, me=e.me, preview=e.preview, styles=M.styles, channels=M.channels,
+            ucs=host.ucsStatus and host.ucsStatus() or "unsupported", ucsEnabled=host.ucsEnabled==true,
+            ucsRoom=host.ucsRoom,
             config=e.config, revision=e.revision, message=e.message, events=e.events, configured=p ~= nil,
             mode=e.mode, left=e.left, status=e.status, covering=e.covering, roster=e.roster or {},
             gems=e.gems or {}, current=e.current or "", zone=e.zone, compact=e.config.compact,
@@ -254,14 +281,16 @@ function M.new(host, saved)
             order=plan.order,offsets=plan.offsets,targets=plan.targets,warning=plan.warning}
     end
 
+    local function mySlot()
+        if p.chain then
+            for i,who in ipairs(p.order) do if same(who,e.me) then return i end end
+        end
+    end
     function e.draft(kind)
         if not p or (kind ~= "heal" and kind ~= "skip" and kind ~= "sos") then return end
         if kind == "skip" and not p.chain or kind == "sos" and p.c.channel == "Silent" then return end
-        local index
-        if p.chain then
-            for i, who in ipairs(p.order) do if same(who,e.me) then index = i end end
-            if kind ~= "sos" and not index and not same(p.c.backup,e.me) then return end
-        end
+        local index=mySlot()
+        if p.chain and kind ~= "sos" and not index and not same(p.c.backup,e.me) then return end
         local label = kind == "skip" and "Skip" or kind == "sos" and "SOS" or p.relay and "Call" or "Heal"
         local effect = ""
         if kind == "heal" and not p.relay then
@@ -271,7 +300,7 @@ function M.new(host, saved)
         end
         local subject = same(p.c.backup,e.me) and "Cover" or p.aim == "tank" and tank(index) or p.c.style
         return {label=("LL " .. label .. " " .. subject):sub(1,15),
-            line="/lifeline " .. kind .. " " .. tag(), effect=effect, chat=chat(kind,e.me,index) or "",
+            line="/lifeline " .. kind .. " " .. tag(), effect=effect, chat=chat(kind,index) or "",
             token=tag()}
     end
 
@@ -287,6 +316,10 @@ function M.new(host, saved)
         if M.joined(p.c.channel) and not (host.resolve and host.resolve(p.c.channel)) then
             return note("Cannot verify "..p.c.channel..". Check /list before pressing again.")
         end
+        local hidden=p.c.channel==M.hidden
+        if hidden and not (host.ucsStatus and host.ucsStatus()=="ready" and host.sendUcs) then
+            return note("Hidden UCS unavailable. Check Sync or change the call channel.")
+        end
         if host.canSend and not host.canSend(p.c.channel) then
             return note("Channel unavailable. Join the raid or group, or change channels.")
         end
@@ -294,9 +327,20 @@ function M.new(host, saved)
             local ok, why = host.cast(p.c.spell,p.aim,tank())
             if not ok then return note(why) end
         end
-        local line = kind=="sos" and e.draft(kind).chat or chat(kind,e.me)
-        if line and (line:sub(1,1)~="/" or host.send(line) == false) then
-            return note("Channel unavailable. Check chat and mark the turn manually.")
+        if hidden then
+            -- Keep the turn tag off the chat path. A refused send must never retry the cast.
+            if not host.sendUcs("C1 "..p.tag.." "..callText(kind,mySlot())) then
+                if kind=="heal" and not p.relay then
+                    advance()
+                    return note("Cast requested. UCS call failed. Tell the next healer manually.")
+                end
+                return note("UCS call failed. Check Sync before trying again.")
+            end
+        else
+            local line = kind=="sos" and e.draft(kind).chat or chat(kind)
+            if line and (line:sub(1,1)~="/" or host.send(line) == false) then
+                return note("Channel unavailable. Check chat and mark the turn manually.")
+            end
         end
         note(kind == "sos" and "Emergency call requested." or kind == "skip" and "Turn skipped." or
             p.relay and "Next call requested." or "Cast requested for " .. p.c.spell .. ".")

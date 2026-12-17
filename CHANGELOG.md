@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- Enable Hidden UCS per character in Sync to share presets and hotkeys and collect readiness replies outside the chat window. Requires a compatible Hailstone build and server opt-in. The channel is shared and anyone listening can read its data.
+- Choose visible rotation calls independently, or use Hidden UCS for handoffs, skips, relays and SOS. Every heal requires a player press. Failed UCS sends never fall back to public chat.
+- Normal healing, skip, relay and emergency calls omit the internal plan code and repeated character name. Existing hotbuttons keep working.
+- Follow matching calls recognizes both clean calls and older tagged calls. Update all healers to follow clean handoffs. Ordinary chat sharing still uses the `[LL SY1]` format.
+
 ## 0.4.0
 
 - Set up a rotation or on-demand heal in four steps. Preview each healer's turn, reorder the team and check what a press does before activating a plan.

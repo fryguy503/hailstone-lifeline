@@ -83,7 +83,7 @@ return function(u)
             edit=p.preset(edit,item[1])
         else
             edit.style,edit.preset,edit.gaps,edit.interval=item[1],"","",3
-            if edit.channel=="Tell next" then edit.channel="Silent" end
+            if edit.channel=="Tell next" or edit.channel=="Hidden UCS" then edit.channel="Silent" end
         end
         notice=nil
     end
@@ -194,6 +194,7 @@ return function(u)
     local callHelp={
         ["Raid"]="Everyone in your raid sees the call. Join a raid before pressing.",
         ["Group"]="Calls go to your current group. Join a group before pressing.",
+        ["Hidden UCS"]="Enable Hidden UCS in Sync on each client. Matching plans receive handoffs without a chat line. The channel is shared.",
         ["Tell next"]="Only the next healer gets a private tell. Others track turns locally.",
         ["Silent"]="No chat or SOS. Advance other healers' turns with Called."
     }
@@ -244,10 +245,10 @@ return function(u)
         ui.Separator()
         local choices={}
         for _,v in ipairs(s.channels) do
-            if (chain or v~="Tell next") and (not isRelay(edit) or v~="Silent") then choices[#choices+1]=v end
+            if (chain or (v~="Tell next" and v~="Hidden UCS")) and (not isRelay(edit) or v~="Silent") then choices[#choices+1]=v end
         end
         local joined=false
-        for _,row in ipairs(u.rooms(api)) do
+        for _,row in ipairs(u.rooms(api,s.ucsRoom)) do
             choices[#choices+1]=row.name
             if row.name:lower()==edit.channel:lower() then joined=true end
         end
@@ -260,7 +261,10 @@ return function(u)
             edit.follow=ui.Checkbox("Follow matching calls",edit.follow)
             hint("Move the timer when the expected healer calls. A call never casts.")
         end
-        text(blue,"For a custom channel, use /join first, then pick its @name.")
+        if edit.channel=="Hidden UCS" then
+            text(s.ucs=="ready" and green or gold,"Hidden UCS  /  "..(s.ucs or "unsupported"))
+            if s.ucs~="ready" then hint("Presses are blocked until ready. Check Sync or choose another channel.") end
+        else text(blue,"For a custom channel, use /join first, then pick its @name.") end
     end
 
     local function saveAs(p,update)
@@ -296,7 +300,8 @@ return function(u)
                     end
                 end
                 hint(role)
-                if edit.channel~="Silent" then hint("A press announces the handoff. Check that the spell lands.") end
+                if edit.channel=="Hidden UCS" and s.ucs~="ready" then hint("Presses need Hidden UCS. Enable it in Sync or change channels.")
+                elseif edit.channel~="Silent" then hint("A press announces the handoff. Check that the spell lands.") end
             end
             if plan.warning then hint(plan.warning) end
         end

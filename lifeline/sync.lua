@@ -1,6 +1,6 @@
 -- Hotkey proposals and named presets carry typed fields, never commands, bindings or slots.
 -- A short checksum detects chat damage. The receiving player decides whom to trust.
-local prefix = "[LL SY1] "
+local prefix,hiddenPrefix = "[LL SY1] ","SY1 "
 local partSize, maxParts, lifetime = 144, 7, 180000
 local function name(s)
     return type(s)=="string" and #s<=32 and s:match("^[A-Za-z]+$")
@@ -93,12 +93,16 @@ local function numbered(route)
         return "/"..n.." "
     end
 end
-local function validRoute(route)
-    return route=="Raid" or route=="Group" or route=="Tells" or numbered(route)
-end
 
 return function(engine,host,state,library)
     local me=host.me
+    local hidden=engine.hidden
+    local function validRoute(route)
+        return route==hidden or route=="Raid" or route=="Group" or route=="Tells" or numbered(route)
+    end
+    local function hiddenReady()
+        return host.ucsStatus and host.ucsStatus()=="ready" and type(host.sendUcs)=="function"
+    end
     local sync={}
     local current,raw,digest,revision,board
     local sent,queue,offer,accepted,presetOffer
@@ -106,6 +110,11 @@ return function(engine,host,state,library)
     local nextSend,lastVersion=0,0
     local message="Review settings and recipients before sharing."
     local function report(text) message=text return false end
+    local function checkRoute(route)
+        if route==hidden and not hiddenReady() then return report("Hidden UCS unavailable. Check Sync or choose another route.") end
+        if not host.canSend(route) then return report("Join the selected group or raid first.") end
+        return true
+    end
     local function dismiss()
         offer,state.inbox=nil,nil
     end
@@ -172,15 +181,19 @@ return function(engine,host,state,library)
     -- Only a confirmed press creates a queue. A preset uses its own revision and
     -- recipient, independent of the active plan and the readiness board.
     local function enqueue(kind,data,version,id,route,destinations)
-        if route~="Tells" then
+        if route==hidden then
+            destinations[1]=""
+        elseif route~="Tells" then
             destinations[1]=numbered(route) or (route=="Group" and "/gsay " or "/rsay ")
         end
+        -- UCS identifies the sender separately. A ten-digit revision and full chunk fit in 174 bytes.
+        local header=route==hidden and hiddenPrefix..kind or prefix..kind.." "..me
         local total=math.ceil(#data/partSize)
         local lines={}
         for _,to in ipairs(destinations) do
             for i=1,total do
                 local chunk=data:sub((i-1)*partSize+1,i*partSize)
-                lines[#lines+1]=to..prefix..("%s %s %d %s %d/%d %s"):format(kind,me,version,id,i,total,chunk)
+                lines[#lines+1]=to..header..(" %d %s %d/%d %s"):format(version,id,i,total,chunk)
             end
         end
         queue={route=route,lines=lines,raw=data,kind=kind,expires=host.now()+math.max(lifetime,#lines*1600+10000)}
@@ -191,7 +204,7 @@ return function(engine,host,state,library)
             return report("Plan or channel changed. Review again.")
         end
         if not safe(raw) or not decode(engine,raw,me) then return report("Cannot share these fields. Check names and spell.") end
-        if not host.canSend(route) then return report("Join the selected group or raid first.") end
+        if not checkRoute(route) then return false end
         local destinations,peers={},{}
         for _,r in ipairs(board) do
             if not eq(r.name,me) then
@@ -200,12 +213,13 @@ return function(engine,host,state,library)
             end
         end
         if not next(peers) then return report("Add other healers in Setup first.") end
-        if not sent or sent.raw~=raw then
+        if not sent or sent.raw~=raw or (route==hidden)~=(sent.route==hidden) then
             sent={version=nextVersion(),status=peers,raw=raw}
         end
         sent.route=route
         enqueue("P",raw,sent.version,digest,route,destinations)
-        message="Sharing via "..route..". Replies arrive by tell."
+        message=route==hidden and "Sharing via Hidden UCS. Replies use the same channel." or
+            "Sharing via "..route..". Replies arrive by tell."
         return true
     end
     local function previewPreset(title)
@@ -225,7 +239,7 @@ return function(engine,host,state,library)
         end
         local item,data=previewPreset(review.name)
         if not item or item.id~=review.id then return report("Preset changed. Review the saved copy again.") end
-        if not host.canSend(route) then return report("Join the selected group or raid first.") end
+        if not checkRoute(route) then return false end
         local destinations={}
         if route=="Tells" then
             if not name(review.recipient) or eq(review.recipient,me) then
@@ -253,16 +267,23 @@ return function(engine,host,state,library)
         end
         if host.now()<nextSend then return end
         nextSend=host.now()+1250
-        if host.send(table.remove(queue.lines,1))==false then sync.cancel() return end
+        local line=table.remove(queue.lines,1)
+        if queue.route==hidden then
+            if not hiddenReady() or not host.sendUcs(line) then
+                sync.cancel()
+                report("UCS send refused. Wait, then resend. Nothing sent by chat.")
+                return
+            end
+        elseif host.send(line)==false then sync.cancel() return end
         if #queue.lines==0 then
             message=queue.kind=="T" and "Preset share requested. Ask the recipient to check Sync > Inbox." or
-                "Share requested. Check responses or resend if chat was filtered."
+                "Share requested. Check responses or resend if needed."
             queue=nil
         end
     end
 
     local function acknowledge(sender,route,body)
-        if route~="Tells" or not sent or sent.raw~=raw then return end
+        if not sent or sent.raw~=raw or route~=(sent.route==hidden and hidden or "Tells") then return end
         local to,version,id,status=body:match("^A (%a+) (%d+) (%x+) (%a+)$")
         if not to or not eq(me,to) or version~=tostring(sent.version) or digest~=id then return end
         local previous=sent.status[sender:lower()]
@@ -277,13 +298,17 @@ return function(engine,host,state,library)
         end
     end
     function sync.receive(sender,route,line)
+        local isHidden=route==hidden
+        local marker=isHidden and hiddenPrefix or prefix
         if not name(sender) or eq(sender,me) or not validRoute(route) or type(line)~="string"
-            or #line>232 or line:sub(1,#prefix)~=prefix or not host.present() then return end
+            or #line>(isHidden and 180 or 232) or line:sub(1,#marker)~=marker or not host.present()
+            or (isHidden and not hiddenReady()) then return end
         refresh()
         prune()
-        local body=line:sub(#prefix+1)
+        local body=line:sub(#marker+1)
         if body:sub(1,2)=="A " then return acknowledge(sender,route,body) end
         if not activeSender(sender,route) then return end
+        if isHidden then body=body:gsub("^([PT]) ","%1 "..sender.." ") end
         local kind,from,version,id,i,n,chunk=body:match("^([PT]) (%a+) (%d+) (%x+) (%d)/(%d) (.+)$")
         if not from or not eq(sender,from) or #id~=8 or #version>10 or not safe(chunk) then return end
         version,i,n=tonumber(version),tonumber(i),tonumber(n)
@@ -330,13 +355,33 @@ return function(engine,host,state,library)
         if host.notify then host.notify(message.." Open /lifeline sync.") end
     end
     local function reply(item,status)
-        local line=("/tell %s %sA %s %d %s %s"):format(item.sender,prefix,item.sender,item.version,item.id,status)
-        if host.send(line)==false then return report("Reply refused. Ask for a resend.") end
+        local body=("A %s %d %s %s"):format(item.sender,item.version,item.id,status)
+        if item.route==hidden then
+            if not hiddenReady() or not host.sendUcs(hiddenPrefix..body) then
+                return report("UCS reply failed. Check the channel and retry. No tell sent.")
+            end
+        elseif host.send("/tell "..item.sender.." "..prefix..body)==false then
+            return report("Reply refused. Ask for a resend.")
+        end
         message=status.." reply requested for "..item.sender.."."
         return true
     end
     function sync.action(action,value,extra)
         if action=="view" then return view() end
+        if action=="ucs" then
+            if type(value)~="boolean" or not host.setUcs or not host.setUcs(value) then
+                return report("Could not change Hidden UCS. Check your client and permissions.")
+            end
+            if not value then
+                if queue and queue.route==hidden then sync.cancel() end
+                for k,v in pairs(partial) do if v.route==hidden then partial[k]=nil end end
+                if offer and offer.route==hidden then dismiss() end
+                if presetOffer and presetOffer.route==hidden then dismissPreset() end
+            end
+            message=value and "Hidden UCS enabled. Anyone on this channel can read shared data." or
+                "Hidden UCS off. Review the call channel in Setup before using your plan."
+            return true
+        end
         if action=="send" then return distribute(value,extra) end
         if action=="previewPreset" then return (previewPreset(value)) end
         if action=="sendPreset" then return sendPreset(value,extra) end
@@ -401,12 +446,15 @@ return function(engine,host,state,library)
             return ok
         end
         if action~="accept" then return false end
+        if (offer.route==hidden or offer.config.channel==hidden) and not hiddenReady() then
+            return report("Enable Hidden UCS and wait for ready before accepting.")
+        end
         local c=offer.config
         c.groups,c.other=state.config.groups,state.config.other
         c.follow,c.compact=extra==true,false
         if not state.act("save",c) then return report("Save failed. The previous plan is still active.") end
         -- A locally chosen gem changes only this player's actions. ACK the coordinator's original proposal.
-        accepted={sender=offer.sender,version=offer.version,id=offer.id,
+        accepted={sender=offer.sender,version=offer.version,id=offer.id,route=offer.route,
             raw=encode(engine.parse(c,me)),ticket=offer.ticket}
         dismiss()
         refresh()

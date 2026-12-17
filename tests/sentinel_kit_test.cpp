@@ -14,7 +14,7 @@ static void check(bool ok, const char* message) {
 int main() try {
     const std::string text(std::istreambuf_iterator<char>{std::cin}, {});
     const auto alerts = sentinel::parse_import(text);
-    check(alerts.size() == 2, "Expected one handoff and one emergency rule");
+    check(alerts.size() == 7, "Expected five clean calls and two legacy rules");
     sentinel::Engine engine;
     engine.config = sentinel::normalize_config({{"alerts", alerts}});
     sentinel::Snapshot player;
@@ -45,11 +45,32 @@ int main() try {
     expect("[LL 1234abcd] Mira Healing on Liora - Aldren next in 2.5s", 6000, "");
     expect("[LL SY1] A Liora 1234567890 1234abcd Accepted", 7000, "");
     expect("Mira Healing on Thorne - Liora next", 8000, "");
+    const std::string clean = "Mira tells the group, 'Healing Thorne - Liora next in 2.5s'";
+    const std::string emergency = "Brom tells the raid, 'Extra heals needed on Thorne'";
+    expect(clean, 9000, "Lifeline heal");
+    expect(clean, 9250, "");
+    expect(clean, 9500, "Lifeline heal");
+    expect("Brom tells you, 'Skipping Vera - Liora next in 4.167s'", 10000, "Lifeline skip");
+    expect("Mira tells HealTeam:2, 'Handoff for Thorne - LIORA next'", 10500, "Lifeline relay");
+    expect("Brom tells the raid, 'Skipping Vera - Liora next'", 11000, "Lifeline relay skip");
+    expect(emergency, 11500, "Lifeline SOS");
+    expect(emergency, 12000, "");
+    expect("Mira tells you, 'Healing Thorne - Liorana next in 2.5s'", 13000, "");
+    expect("Mira tells the group, 'Healing Liora - Aldren next in 2.5s'", 13500, "");
+    expect("Mira tells you, 'Healing Thorne - Liora next in a moment'", 14000, "");
+    expect("Mira tells you, 'Healing Thorne - Liora next in 2.5s or later'", 14500, "");
+    expect("Mira tells you, 'Pulling Thorne - Liora next in 2.5s'", 15000, "");
+    expect("Mira tells you, 'Skipping Vera - Liora next week'", 15500, "");
+    expect("Mira tells you, 'I saw Extra heals needed on Thorne'", 16000, "");
+    expect("You tell the group, 'Extra heals needed on Thorne'", 16500, "");
+    expect("Healing Thorne - Liora next in 2.5s", 17000, "");
     player.character = "Mira";
-    expect(handoff, 9000, "");
+    expect(handoff, 17500, "");
+    expect(clean, 18000, "");
     engine.config["enabled"] = false;
-    expect(sos, 10000, "");
-    std::cout << "Sentinel kit import, character matching, cooldown and master pause passed.\n";
+    expect(sos, 18500, "");
+    expect(emergency, 19000, "");
+    std::cout << "Sentinel kit import, clean and tagged calls, character matching, cooldown and master pause passed.\n";
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

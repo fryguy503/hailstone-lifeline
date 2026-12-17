@@ -17,10 +17,11 @@ class Lifeline {
     cure: { name: "Cure", spell: "Cure Poison", direct: true, current: true }
   };
   static channels = ["Raid", "Group", "Joined channel", "Silent"];
+  static ucs = "Hidden UCS";
   static tanks = ["Thorne", "Kael", "Velora"];
   static validNumber(n) { return Number.isInteger(n) && n >= 1 && n <= 10; }
   static spells = ["Complete Heal", "Greater Healing", "Superior Healing", "Remedy"];
-  static routes = ["Tells", "Raid", "Group", ...Array.from({length: 10}, (_, i) => "Channel " + (i + 1))];
+  static routes = ["Tells", "Raid", "Group", Lifeline.ucs, ...Array.from({length: 10}, (_, i) => "Channel " + (i + 1))];
   static alertStyles = ["Banner", "Banner + chime", "Banner + voice"];
   static alertServices = ["Available", "Absent", "Paused"];
   static alertCategories = {
@@ -51,6 +52,8 @@ class Lifeline {
     this.order = this.people.filter(p => p.role === "Tank").map(p => p.name);
     this.plan = { style: "cch", spell: "Complete Heal", target: "Thorne", channel: "Raid", interval: 3 };
     this.revision = 1;
+    // One simulated raid, with a separate voluntary subscription for each player.
+    this.mockUcs = new Set();
     this.alerts = {
       enabled: false, service: "Available", style: "Banner", listener: "Liora",
       turn: true, due: true, cover: true, offer: true
@@ -226,7 +229,7 @@ class Lifeline {
     if (!Array.isArray(order) || order.length < (p.style === "paired" ? 4 : 2)
         || new Set(order).size !== order.length || !order.every(cleric)
         || (backup !== "" && (!cleric(backup) || order.includes(backup)))) return;
-    if (!Lifeline.channels.includes(p.channel) && !(p.channel === "Tell next" && !style.direct)) return;
+    if (!Lifeline.channels.includes(p.channel) && !(!style.direct && ["Tell next", Lifeline.ucs].includes(p.channel))) return;
     if (style.callsOnly && p.channel === "Silent") return;
     const plan = {style: p.style, channel: p.channel, interval: 3};
     if (!style.callsOnly) {
@@ -289,6 +292,7 @@ class Lifeline {
 
   configure(plan, order, release = null) {
     const previous = this.signature;
+    if (plan.channel === Lifeline.ucs && Lifeline.styles[plan.style]?.direct) return false;
     if (plan.channel === "Joined channel" &&
         (!Lifeline.validNumber(plan.channelNumber) || !/^[A-Za-z0-9_-]{1,64}$/.test(plan.channelName || ""))) return false;
     if (plan.style === "relay" && plan.channel === "Silent") return false;
@@ -354,18 +358,37 @@ class Lifeline {
     return offer.revision !== this.revision ? "Needs update" : offer.status;
   }
 
+  ucsReady(name) {
+    return this.mockUcs.has(name) && this.member(name)?.status !== "Offline";
+  }
+
+  setMockUcs(names) {
+    if (!Array.isArray(names) || !names.every(name => this.member(name))) return false;
+    this.mockUcs = new Set(names);
+    for (const p of this.people) {
+      if (!this.mockUcs.has(p.name) && p.offer?.route === Lifeline.ucs && p.offer.status === "Pending")
+        delete p.offer;
+    }
+    return true;
+  }
+
   distribute(route) {
     if (!Lifeline.routes.includes(route) || !this.recipients.length) return false;
+    const hidden = route === Lifeline.ucs;
+    if (hidden && !this.ucsReady("Liora")) return false;
     let count = 0;
     for (const name of this.recipients) {
       const p = this.member(name);
+      if (p.offer && hidden !== (p.offer.route === Lifeline.ucs)) delete p.offer;
+      if (hidden && !this.ucsReady(name)) continue;
       if (p.status === "Offline" || ["Accepted", "Ready"].includes(this.syncStatus(name))) continue;
       if (p.index && name === this.alerts.listener && this.syncStatus(name) !== "Pending")
         this.notify("offer", "Liora shared hotkeys · v" + this.revision);
       p.offer = { route, revision: this.revision, status: "Pending" };
       count++;
     }
-    this.log("Plan v" + this.revision + " via " + route + " · " + count + " awaiting review. Offline healers can retry later.");
+    this.log("Plan v" + this.revision + " via " + route + " · " + count + " awaiting review. "
+      + (hidden ? "Mock UCS only." : "Offline healers can retry later."));
     return true;
   }
 
@@ -373,11 +396,14 @@ class Lifeline {
     const p = this.member(name);
     if (!this.recipients.includes(name) || revision !== this.revision || p.status === "Offline") return false;
     const previous = this.syncStatus(name);
+    const hidden = p.offer?.route === Lifeline.ucs;
+    if (hidden && (!this.ucsReady(name) || !this.ucsReady("Liora"))) return false;
     if (decision === "Ready") {
       if (previous !== "Accepted") return false;
     } else {
       if (previous !== "Pending" || !["Accepted", "Declined"].includes(decision)) return false;
       if (decision === "Accepted") {
+        if (this.plan.channel === Lifeline.ucs && !this.ucsReady(name)) return false;
         if (!this.order.includes(slot) || (name !== slot && name !== this.backup?.name)) return false;
         if (!this.style.callsOnly && !Lifeline.spellsFor(this.plan.style).includes(spell)) return false;
         if (this.joined && !Lifeline.validNumber(channelNumber)) return false;
@@ -389,7 +415,7 @@ class Lifeline {
         this.recipients.every(peer => peer === "Liora" || this.syncStatus(peer) === "Ready"))
       this.notify("ready", "All other healers ready · v" + revision);
     if (name === this.alerts.listener && this.notice?.kind === "offer") this.notice = null;
-    this.log(name + (p.index ? " → tell Liora" : " · local") + " · " + decision + " v" + revision,
+    this.log(name + (!p.index ? " · local" : hidden ? " → Liora via mock UCS" : " → tell Liora") + " · " + decision + " v" + revision,
       decision === "Declined" ? "warn" : "good");
     return true;
   }
@@ -408,8 +434,17 @@ class Lifeline {
     return this.joined ? "/" + this.callNumber(owner) + " " + this.plan.channelName : this.plan.channel;
   }
   chatPrefix(next, number) {
+    if (this.plan.channel === Lifeline.ucs) return "Mock UCS ·";
     return this.joined ? "/" + number : this.plan.channel === "Raid" ? "/rsay"
       : this.plan.channel === "Group" ? "/gsay" : "/tell " + next;
+  }
+
+  // Chat already identifies the speaker. Keep both previews consistent with the Lua handoff.
+  callText(type, slot, target, next) {
+    if (type === "emergency") return "Extra heals needed on " + target;
+    const call = type === "skip" ? "Skipping " : this.style.callsOnly ? "Handoff for " : "Healing ";
+    const delay = this.style.timed ? " in " + Lifeline.seconds(this.gap(slot)) : "";
+    return call + target + " - " + next + " next" + delay;
   }
 
   get directPlayers() {
@@ -424,22 +459,18 @@ class Lifeline {
     const style = this.style;
     const next = this.after(slot);
     const chat = this.chatPrefix(next, number);
-    const handoff = next + " next" + (style.timed ? " in " + Lifeline.seconds(this.gap(slot)) : "");
+    const aim = style.ownGroup ? "group" : style.current ? "current target" : target;
+    const call = chat + " " + this.callText(type, slot, aim, next);
     const cast = '/cast "=' + spell + '"';
     const targetCast = ["/target pc =" + target, cast];
     if (style.direct) {
-      const emergency = style.ownGroup ? "my group" : style.current ? "my target" : target;
-      const lines = type === "skip" || (type === "emergency" && channel === "Silent") ? [] : type === "emergency" ? [chat + " Emergency on " + emergency + "! Extra heals now - " + owner]
+      const lines = type === "skip" || (type === "emergency" && channel === "Silent") ? [] : type === "emergency" ? [call]
         : style.ownGroup || style.current ? [cast] : targetCast;
       const label = type === "emergency" ? "SOS" : style.name;
       return { owner, slot, type, label, lines, revision: this.revision };
     }
-    const lines = channel === "Silent" ? (type === "heal" ? targetCast : []) : {
-      heal: style.callsOnly ? [chat + " " + owner + " handing off " + target + " - " + handoff] : [...targetCast,
-        chat + " " + owner + " casting " + spell + " on " + target + " - " + handoff],
-      skip: [chat + " " + owner + " skipping - " + handoff + " on " + target],
-      emergency: [chat + " Emergency on " + target + "! Extra heals now - " + owner]
-    }[type];
+    const lines = type === "heal" && !style.callsOnly ? targetCast : [];
+    if (channel !== "Silent") lines.push(call);
     // The reserve can prepare one button for each healer they might replace.
     const label = { heal: style.callsOnly ? "Call " : "Heal ", skip: "Skip ", emergency: "SOS " }[type]
       + (owner === slot ? target : "for " + slot);
@@ -464,8 +495,9 @@ class Lifeline {
 
   // Manual text export only. A normal social cannot check the selected target,
   // the memorized spell, chat membership, turn order or the result of /cast.
-  plainSocial(owner, type, slot, { gem, number, healer, target, next }) {
+  plainSocial(owner, type, slot, { gem, number, target, next }) {
     const style = this.style;
+    if (this.plan.channel === Lifeline.ucs) return [];
     if (!["heal", "skip", "emergency"].includes(type)) return [];
     if (style.direct && type === "skip") return [];
     if (!style.direct && (!this.order.includes(slot) || (owner !== slot && owner !== this.backup?.name))) return [];
@@ -477,14 +509,10 @@ class Lifeline {
     if (this.plan.channel === "Silent" || (style.direct && type === "heal")) return lines;
     if (this.joined && !Lifeline.validNumber(number)) return [];
     const name = text => typeof text === "string" && /^[A-Za-z]{1,32}$/.test(text);
-    if (!name(healer) || (!style.ownGroup && !style.current && !name(target))) return [];
+    if (!style.ownGroup && !style.current && !name(target)) return [];
     if ((type !== "emergency" || this.plan.channel === "Tell next") && !name(next)) return [];
-    const aim = style.ownGroup ? "my group" : style.current ? "my target" : target;
-    const call = type === "skip" ? "skipping" : style.callsOnly ? "handing off" : "casting on";
-    const delay = style.timed ? " in " + Lifeline.seconds(this.gap(slot)) : "";
-    const body = type === "emergency" ? healer + " needs extra heals on " + aim
-      : healer + " " + call + " " + aim + " - " + next + " next" + delay;
-    lines.push(this.chatPrefix(next, number) + " " + body);
+    const aim = style.ownGroup ? "group" : style.current ? "current target" : target;
+    lines.push(this.chatPrefix(next, number) + " " + this.callText(type, slot, aim, next));
     return lines;
   }
 
@@ -511,9 +539,12 @@ class Lifeline {
   // Only called by a player action. A timer never plays a social or advances the turn.
   press(item) {
     if (!this.valid(item)) return "Plan changed. Review and save a new hotbutton.";
+    if (this.plan.channel === Lifeline.ucs && !this.ucsReady(item.owner))
+      return item.owner + " needs mock UCS. Open Sync and check Hidden UCS settings.";
     if (item.type === "emergency") {
       const lane = this.laneOf(item.slot);
       if (!this.style.direct && item.owner !== this.alerts.listener && this.observing(lane) &&
+          (this.plan.channel !== Lifeline.ucs || this.ucsReady(this.alerts.listener)) &&
           (this.clocks[lane].mode === "running" || this.style.callsOnly) &&
           (this.plan.channel !== "Tell next" || this.after(item.slot) === this.alerts.listener))
         this.notify("sos", "SOS from " + item.owner + " · " + this.targetFor(item.slot));
@@ -607,8 +638,10 @@ Lifeline.PresetBook = class {
   send(sender, name, via, recipient) {
     const entry = this.list(sender).find(item => item.name === name);
     if (!entry || !Lifeline.routes.includes(via) || this.sim.member(sender).status === "Offline") return [];
+    if (via === Lifeline.ucs && !this.sim.ucsReady(sender)) return [];
     const draft = this.sim.preset(entry, true);
     const peers = this.sim.people.filter(p => p.name !== sender && p.status !== "Offline"
+      && (via !== Lifeline.ucs || this.sim.ucsReady(p.name))
       && (via !== "Tells" || p.name === recipient)).map(p => p.name);
     for (const peer of peers) {
       this.inbox.set(peer, {sender, via, name, ...structuredClone(draft)});
@@ -617,6 +650,7 @@ Lifeline.PresetBook = class {
   }
   receive(who, offer, name, channelNumber) {
     if (!offer || offer !== this.inbox.get(who)) return "This offer changed. Review the latest one.";
+    if (offer.via === Lifeline.ucs && !this.sim.ucsReady(who)) return "Enable mock UCS in Sync to receive this preset.";
     const error = this.save(who, name, {...offer, plan: {...offer.plan, channelNumber}});
     if (!error) this.inbox.delete(who);
     return error;

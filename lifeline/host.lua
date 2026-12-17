@@ -8,6 +8,12 @@ return function(mq, client, engine)
     local file = mq.configDir .. "/plan-" .. suffix
     local alertsFile = mq.configDir .. "/alerts-" .. suffix
     local libraryFile = mq.configDir .. "/presets-" .. suffix
+    -- Saved worlds on distinct login servers can share a display name and character.
+    local function profile(s)
+        return engine.tag(table.concat({s.host or s.world_host or "",tostring(s.port or ""),s.world or s.name or ""},"|"))
+    end
+    local profileId=profile(server)
+    local ucsFile = mq.configDir .. "/ucs-" .. profileId .. "-" .. suffix
 
     function host.present()
         local p = client.player()
@@ -86,6 +92,46 @@ return function(mq, client, engine)
         return true
     end
 
+    -- Each player opts in. A received plan must never enroll them in the shared UCS channel.
+    local topic,listener="lifeline"
+    local function ucsSupported()
+        return type(client.ucs_status)=="function" and type(client.ucs_subscribe)=="function"
+            and type(client.ucs_send)=="function"
+    end
+    local function sameWorld()
+        local current=client.server() or {}
+        return world~="" and (current.world or current.name)==world and profile(current)==profileId
+    end
+    function host.ucsStatus()
+        if not ucsSupported() then return "unsupported" end
+        local ok,status=pcall(client.ucs_status)
+        if not ok or type(status)~="string" then return "unavailable" end
+        if status=="disabled" then return status end
+        return host.ucsEnabled and status or "off"
+    end
+    local function subscribe(enabled)
+        if not ucsSupported() or not listener then return false end
+        local ok,done=pcall(client.ucs_subscribe,topic,enabled and listener or nil)
+        if ok and done then
+            host.ucsEnabled=enabled
+            return true
+        end
+        return false
+    end
+    function host.setUcs(enabled)
+        if not host.present() or not sameWorld() or (enabled and host.ucsStatus()=="disabled") then return false end
+        if enabled==(host.ucsEnabled==true) then return true end
+        if not subscribe(enabled) then return false end
+        if pcall(mq.pickle,ucsFile,{character=host.me,world=world,enabled=enabled}) then return true end
+        subscribe(not enabled)
+        return false
+    end
+    function host.sendUcs(payload)
+        if not host.present() or not sameWorld() or host.ucsStatus()~="ready" then return false end
+        local ok,sent=pcall(client.ucs_send,topic,payload)
+        return ok and sent==true
+    end
+
     -- Joined channels are named in plans. Their local /number comes from Modern's chat filter list.
     local observed,number,checked
     function host.room(channel,index)
@@ -102,8 +148,11 @@ return function(mq, client, engine)
     function host.canSend(channel)
         local p = host.present()
         if not p then return false end
+        local room=engine.joined(channel) or channel:match("^/%d+ (.+)$")
+        if room and room:lower()==host.ucsRoom then return false end
         if channel == "Raid" then return p.in_raid end
         if channel == "Group" then return p.in_group end
+        if channel == engine.hidden then return sameWorld() and host.ucsStatus()=="ready" end
         if engine.joined(channel) then return host.resolve(channel)~=nil end
         return true
     end
@@ -152,34 +201,58 @@ return function(mq, client, engine)
         e.zone = p.zone_id
     end
 
-    -- Match Hailstone's localized channel formatting. An event can never issue a command.
+    -- Limit chat events to Lifeline's call formats. The localized wrapper supplies the speaker
+    -- and channel. Protocol messages use the original [LL SY1] path exclusively.
     function host.listen(e,sync)
-        for channel, id in pairs({Raid=5112, Group=1414, ["Tell next"]=1416}) do
-            local pattern = client.eqstr(id,"#1#","","[LL #2#")
-            if pattern and pattern:find("#1#",1,true) and pattern:find("#2#",1,true) then
-                mq.event("Lifeline" .. id,pattern,function(_,sender,body)
-                    if not host.present() or not body then return end
-                    if body:sub(1,5)=="SY1] " then
-                        sync.receive(sender,channel=="Tell next" and "Tells" or channel,"[LL "..body)
-                    else e.receive(sender,channel,"[LL " .. body) end
-                end)
+        listener=function(sender,payload,receivedTopic)
+            if receivedTopic~=topic or type(payload)~="string" or #payload>180
+                or not host.present() or not sameWorld() or host.ucsStatus()~="ready" then return end
+            if payload:sub(1,3)=="C1 " then e.receive(sender,engine.hidden,payload)
+            elseif payload:sub(1,4)=="SY1 " then sync.receive(sender,engine.hidden,payload) end
+        end
+        if ucsSupported() then
+            -- Keep the managed slot out of visible chat choices, including when another add-on joined it.
+            if host.ucsStatus()~="disabled" then
+                local configured=client.server_rule and client.server_rule("addon_ucs","channel")
+                host.ucsRoom=(configured or "HSAddons"):lower()
             end
+            local ok,data=pcall(dofile,ucsFile)
+            if ok and type(data)=="table" and data.character==host.me and data.world==world
+                and data.enabled==true then subscribe(true) end
         end
-        local function joined(_,sender,label,body)
-            if not host.present() or not label or not body then return end
-            local channel,index=label:match("^([a-zA-Z0-9_%-]+):(%d+)$")
-            if channel and tonumber(index)>=1 and tonumber(index)<=10 then
-                if body:sub(1,5)=="SY1] " then
-                    sync.receive(sender,"/"..index.." "..channel,"[LL "..body)
-                else e.receive(sender,"@"..channel,"[LL "..body) end
+        local function register(kind,prefix)
+            local function deliver(sender,channel,route,body)
+                if not body or not host.present() then return end
+                if kind=="" and body:sub(1,5)=="SY1] " then
+                    sync.receive(sender,route,prefix..body)
+                else
+                    e.receive(sender,channel,prefix..body)
+                end
             end
+            for channel,id in pairs({Raid=5112,Group=1414,["Tell next"]=1416}) do
+                local pattern=client.eqstr(id,"#1#","",prefix.."#2#")
+                if pattern and pattern:find("#1#",1,true) and pattern:find(prefix.."#2#",1,true) then
+                    mq.event("Lifeline"..id..kind,pattern,function(_,sender,body)
+                        deliver(sender,channel,channel=="Tell next" and "Tells" or channel,body)
+                    end)
+                end
+            end
+            local function joined(_,sender,label,body)
+                if not label then return end
+                local channel,index=label:match("^([a-zA-Z0-9_%-]+):(%d+)$")
+                if channel and tonumber(index)>=1 and tonumber(index)<=10 then
+                    deliver(sender,"@"..channel,"/"..index.." "..channel,body)
+                end
+            end
+            local pattern=client.eqstr(6723,"#1#","#2#",prefix.."#3#")
+            local english="#1# tells #2#, '"..prefix.."#3#'"
+            if pattern and pattern:find("#1#",1,true) and pattern:find("#2#",1,true) and pattern:find(prefix.."#3#",1,true) then
+                mq.event("Lifeline6723"..kind,pattern,joined)
+            end
+            if pattern~=english then mq.event("LifelineJoined"..kind,english,joined) end
         end
-        local pattern=client.eqstr(6723,"#1#","#2#","[LL #3#")
-        local english="#1# tells #2#, '[LL #3#'"
-        if pattern and pattern:find("#1#",1,true) and pattern:find("#2#",1,true) and pattern:find("#3#",1,true) then
-            mq.event("Lifeline6723",pattern,joined)
-        end
-        if pattern~=english then mq.event("LifelineJoined",english,joined) end
+        register("","[LL ")
+        for kind,prefix in pairs(engine.calls) do register(kind,prefix) end
     end
     return host
 end

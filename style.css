@@ -449,6 +449,8 @@ p b { color: var(--text); }
 .next-name { color: #c4d1e3; }
 .ack, .sync-hint, .sync-banner, .sync-banner span { display: flex; align-items: center; gap: 7px; }
 .sync-hint { background: #0b121d; padding: 11px 15px; border-top: 1px solid var(--line); }
+.sync-hint span { flex: 1; }
+.sync-hint button { flex: none; min-height: 29px; font-size: 13px; padding: 4px 9px; }
 .sync-hint svg, .slot-info, .timing output { color: var(--heading); }
 .sync-banner {
   padding: 8px 13px;
@@ -641,7 +643,8 @@ label.check { display: flex; gap: 9px; align-items: center; cursor: pointer; col
   .sync-row button { grid-row: 1/3; grid-column: 3; }
   .sync-row .assignment-name { font-size: 11px; }
   .sync-row .ack { grid-column: 2; }
-  .sync-hint { padding: 8px; font-size: 12px; }
+  .sync-hint { padding: 8px; font-size: 12px; flex-wrap: wrap; }
+  .sync-hint span { flex-basis: 170px; }
   .sync-banner { padding: 7px; }
   .modal-body { grid-template-columns: minmax(0, 1fr); }
   .modal-body .line { flex-wrap: wrap; }

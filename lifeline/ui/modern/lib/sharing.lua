@@ -6,12 +6,43 @@ return function(u)
     local route="Tells"
     local presetRoute,recipient="Tells",""
     local selected,names,revision,preview,seenPreset,copyName,showPreset
+    local hidden="Hidden UCS"
+    local reason={
+        unsupported="Update Hailstone for Hidden UCS, or use Tells.",
+        disabled="This server has disabled Hidden UCS. Choose another route.",
+        off="Check Hidden UCS above on each player's client. The channel is shared.",
+        offline="Waiting for the UCS connection. Use Tells if it stays offline.",
+        joining="Joining the server's add-on channel. Wait for ready.",
+        full="No free UCS slot. Leave one ordinary channel or use Tells.",
+        ready="Shared channel. Other subscribers can read data and replies.",
+        idle="Waiting for the channel. Try toggling Hidden UCS.",
+        unavailable="Hidden UCS unavailable. Try again later or choose another route."
+    }
+    local function ucsHelp(s)
+        return reason[s.ucs or "unsupported"] or reason.unavailable
+    end
+    local function ucsSwitch(p,s)
+        at(523)
+        if not s.ucs or s.ucs=="unsupported" then text(dim,"UCS  /  Update client")
+        elseif s.ucs=="disabled" and not s.ucsEnabled then text(dim,"UCS  /  Disabled by server")
+        else
+            local enabled=ui.Checkbox("Hidden UCS",s.ucsEnabled)
+            if enabled~=s.ucsEnabled then
+                confirmation=nil
+                if not s.preview then p.sync("ucs",enabled) end
+            end
+            if ui.IsItemHovered() then ui.SetTooltip("Join the shared add-on channel for this character. Everyone there can read data.") end
+            ui.SameLine()
+            text(s.ucs=="ready" and green or dim,s.ucs)
+        end
+        if ui.IsItemHovered() then ui.SetTooltip(ucsHelp(s)) end
+    end
 
-    local function routes(api)
-        local options={"Tells","Raid","Group"}
+    local function routes(api,s)
+        local options={"Tells","Raid","Group",hidden}
         if api.chat then
             for _,item in ipairs(api.chat.Filters(1) or {}) do
-                if item.id>=12 and item.id<=21 and item.name:match("^[a-zA-Z0-9_%-]+$") then
+                if item.id>=12 and item.id<=21 and item.name:lower()~=s.ucsRoom and item.name:match("^[a-zA-Z0-9_%-]+$") then
                     options[#options+1]=("/%d %s"):format(item.id-11,item.name)
                 end
             end
@@ -48,7 +79,7 @@ return function(u)
     end
     local function distribute(p,s,v,api,scale)
         if not s.configured then text(dim,"Save a plan in Setup to distribute hotkeys.") return end
-        local options=routes(api)
+        local options=routes(api,s)
         if listed(options,route)=="" then route="Tells" confirmation=nil end
         summary(s.config,v.cycle)
         if v.warning and s.config.preset~="No downtime CCH" then text(gold,v.warning) end
@@ -80,6 +111,8 @@ return function(u)
             at(93)
             local selection=combo("distribution",route,options,184)
             if route~=selection then route,confirmation=selection,nil end
+            local blocked=route==hidden and s.ucs~="ready"
+            if blocked then confirmation=nil end
             ui.SameLine()
             if confirmation==v.id then
                 if button("Confirm send",142,"main",s.preview) then
@@ -88,11 +121,11 @@ return function(u)
                 end
                 ui.SameLine()
                 if button("Cancel",90) then confirmation=nil end
-            elseif button(v.version and "Redistribute hotkeys" or "Distribute hotkeys",190,"main",v.recipients==0 or s.preview) then
+            elseif button(v.version and "Redistribute hotkeys" or "Distribute hotkeys",190,"main",v.recipients==0 or s.preview or blocked) then
                 confirmation=v.id
             end
             ui.SameLine() text(v.updated and gold or dim,("%d recipients   /   %s"):format(v.recipients,v.id))
-            text(confirmation and gold or dim,route=="Tells" and
+            text((blocked or confirmation) and gold or dim,route==hidden and ucsHelp(s) or route=="Tells" and
                 "Send the full plan privately to each listed healer. Replies come back by tell." or
                 "Everyone in this channel can read the plan. Only listed healers see an offer.")
         end
@@ -151,7 +184,7 @@ return function(u)
         if not preview then text(gold,"Open this preset in Setup and check the saved settings.") return end
         details(preview,scale)
         text(dim,"Includes the names above. Private notes, display settings and hotbuttons stay local.")
-        local options=routes(api)
+        local options=routes(api,s)
         if listed(options,presetRoute)=="" then presetRoute,confirmation="Tells",nil end
         text(dim,"Send via")
         at(98)
@@ -165,7 +198,9 @@ return function(u)
             local nextRecipient=ui.InputText("##presetRecipient",recipient,33)
             if nextRecipient~=recipient then recipient,confirmation=nextRecipient,nil end
         end
-        local invalid=private and (not recipient:match("^[A-Za-z]+$") or recipient:lower()==s.me:lower())
+        local invalid=(private and (not recipient:match("^[A-Za-z]+$") or recipient:lower()==s.me:lower()))
+            or (presetRoute==hidden and s.ucs~="ready")
+        if invalid then confirmation=nil end
         if confirmation then
             ui.TextWrapped("Send "..preview.name.." to "..(private and recipient or "everyone in "..presetRoute).."?")
             if button("Confirm send",148,"main",s.preview or invalid) then
@@ -177,10 +212,10 @@ return function(u)
         else
             if button("Review share",148,"main",s.preview or invalid) then confirmation=preview.id end
             ui.SameLine()
-            text(invalid and gold or dim,private and "Enter another player's name for a private tell." or
+            text(invalid and gold or dim,presetRoute==hidden and ucsHelp(s) or private and "Enter another player's name for a private tell." or
                 "Everyone in this channel can read the preset.")
         end
-        text(dim,"For tells or joined channels outside a raid, have recipients set your name in Sync > Inbox.")
+        text(dim,"Outside a raid, have recipients set your name in Sync > Inbox.")
     end
     local function receivePreset(p,s,item,scale)
         text(blue,"PRESET FROM   "..item.sender)
@@ -228,7 +263,8 @@ return function(u)
             if button("Clear",84) then trust="" p.sync("trust","") end
             text(pale,v.trusted=="" and "Listening to raid members and group chat" or "Only listening to "..v.trusted)
             ui.Separator()
-            text(dim,"Ask the coordinator to share. Tells and joined channels require a raid member or a set name.")
+            text(dim,"Outside a raid, enter a coordinator for tells, joined channels or Hidden UCS.")
+            text(blue,ucsHelp(s))
             text(dim,"Offers expire after three minutes. Use a common language for chat.")
             if v.accepted then text(green,"Current set from "..v.accepted.sender.."   /   "..v.accepted.id) end
             return
@@ -265,12 +301,14 @@ return function(u)
             ui.SameLine()
         end
         text(dim,"Accept replaces your plan and resets timing.")
-        if button("Accept plan",143,"main",s.preview) and p.sync("accept",item.ticket,follow) then
+        local blocked=(item.route==hidden or c.channel==hidden) and s.ucs~="ready"
+        if button("Accept plan",143,"main",s.preview or blocked) and p.sync("accept",item.ticket,follow) then
             shift("My set")
         end
         ui.SameLine()
         if button("Decline",104,"warn",s.preview) then p.sync("decline",item.ticket) end
-        ui.SameLine() text(dim,"Both reply by tell. Saving buttons is a separate step.")
+        ui.SameLine() text(blocked and gold or dim,blocked and ucsHelp(s) or item.route==hidden and
+            "Replies use the shared UCS channel." or "Both reply by tell. Save buttons separately.")
     end
     local function localDrafts(p)
         local all={}
@@ -287,9 +325,12 @@ return function(u)
         text(blue,(a and ("FROM   "..a.sender) or "LOCAL PLAN").."    /    "..(a and a.id or v.id))
         at(340) text(dim,"Use the display or place your own hotbuttons.")
         if a then
-            if button(a.ready and "Resend ready" or "Mark ready",143,"blue",s.preview) then p.sync("ready",a.ticket) end
+            local blocked=a.route==hidden and s.ucs~="ready"
+            if button(a.ready and "Resend ready" or "Mark ready",143,"blue",s.preview or blocked) then p.sync("ready",a.ticket) end
             ui.SameLine()
-            text(a.ready and green or dim,a.ready and "Ready reply requested." or "Tell "..a.sender.." you are set to use the display or hotbar.")
+            text(blocked and gold or a.ready and green or dim,blocked and ucsHelp(s) or
+                a.ready and "Ready reply requested." or a.route==hidden and "Send readiness via shared UCS to "..a.sender.."." or
+                "Tell "..a.sender.." you are set to use the display or hotbar.")
         end
         if ui.BeginChild("LocalLines",0,178*scale,true) then lines(list) end
         ui.EndChild()
@@ -342,13 +383,12 @@ return function(u)
             shift(requested)
             if requested=="Presets" then selected,names=presetName,nil end
         end
-        if v.channel then p.sync("channel",listed(routes(api),v.channel)) end
+        if v.channel then p.sync("channel",listed(routes(api,s),v.channel)) end
         for i,label in ipairs({"Distribute","Inbox","My set","Presets"}) do
             if i>1 then ui.SameLine() end
             if button(label,119,tab==label and "blue" or nil) then shift(label) end
         end
-        at(530)
-        text(dim,"HOTKEYS & PRESETS")
+        ucsSwitch(p,s)
         ui.Separator()
         if tab=="Distribute" then distribute(p,s,v,api,scale)
         elseif tab=="Inbox" then inbox(p,s,v,scale)

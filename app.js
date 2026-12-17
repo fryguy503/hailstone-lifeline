@@ -215,6 +215,9 @@ const states = {
 
 function sync() {
   const { recipients, plan, revision } = sim;
+  const hidden = route === Lifeline.ucs;
+  const listeners = sim.people.filter(p => sim.ucsReady(p.name)).length;
+  const blocked = hidden && (!sim.ucsReady("Liora") || !recipients.some(name => name !== "Liora" && sim.ucsReady(name)));
   const direct = sim.style.direct;
   const ready = recipients.filter(name => sim.syncStatus(name) === "Ready").length;
   const stale = recipients.some(name => sim.syncStatus(name) === "Needs update");
@@ -246,7 +249,7 @@ function sync() {
       <label>Send via<select id="route">${options(Lifeline.routes, route)}</select></label>
       <div class="actions">
         ${tool("settings", "edit", direct ? "Edit plan" : "Edit chain", !sim.idle)}
-        <button class="primary" data-act="distribute">${icon("send")}${sent ? "Redistribute" : "Distribute"} hotkeys</button>
+        <button class="primary" data-act="distribute" ${blocked ? "disabled" : ""}>${icon("send")}${sent ? "Redistribute" : "Distribute"} hotkeys</button>
       </div>
     </div>
     <div class="roster">
@@ -254,10 +257,15 @@ function sync() {
         <span class="readiness"><progress value="${ready}" max="${recipients.length}" aria-label="Ready healers"></progress>${ready} / ${recipients.length} ready</span></div>
       <div class="sync-row labels"><span>Healer</span><span>Assignment</span><span>${direct ? "Local spell" : "Next call"}</span><span>Reply</span></div>
       ${rows}
-      <p class="sync-hint">${icon(stale ? "loop" : "chat", 15)}${stale
+      <p class="sync-hint">${icon(stale ? "loop" : "chat", 15)}<span>${blocked
+        ? "Enable mock UCS for Liora and another assigned healer before sending."
+        : stale
         ? "Plan changed. Redistribute to request a new review. Old buttons stay disabled."
-        : sent ? "Review as each healer. Replies go to Liora by tell. Mark ready after setup."
-        : "Share plan details only. Each healer reviews and builds their own hotkeys."}</p>
+        : hidden ? "Hidden UCS shares plans and replies with all listeners in this rehearsal."
+        : sent ? "Review as each healer. Mark ready after setup."
+        : "Each healer reviews the plan and builds their own hotkeys."}</span>
+        <button data-act="ucs" aria-label="Hidden UCS settings">Mock UCS · ${listeners ? listeners + " ready" : "Off"}</button>
+      </p>
     </div>
   </section>`;
 }
@@ -284,7 +292,8 @@ function reviewOffer(name) {
     ${sim.style.callsOnly ? "" : `<label>Local spell<select id="local-spell">${options(Lifeline.spellsFor(sim.plan.style), sim.plan.spell)}</select></label>`}
     <div class="slot-info"></div>
     <div class="offer-preview"></div>
-    <p>Accept to build buttons locally. You'll review each save and place it yourself. ${p.index ? "Your reply goes to Liora by tell." : ""}</p>`, "Accept plan");
+    <p>Accept to build buttons locally. You'll review each save and place it yourself. ${!p.index ? "" :
+      route === Lifeline.ucs ? "Your reply uses the shared mock UCS channel." : "Your reply goes to Liora by tell."}</p>`, "Accept plan");
   const slot = () => $("#cover-slot")?.value || name;
   const spell = () => $("#local-spell")?.value || sim.plan.spell;
   const number = () => sim.joined ? Number($("#local-number").value) : undefined;
@@ -295,7 +304,9 @@ function reviewOffer(name) {
     $(".offer-preview").innerHTML = codePreview(sim.draft(name, "heal", turn, spell(), number()));
   }
   function reply(decision) {
-    if (!sim.respond(name, revision, decision, spell(), slot(), number())) sim.log("Offer changed. Review the latest plan.", "warn");
+    if (!sim.respond(name, revision, decision, spell(), slot(), number()))
+      sim.log(route === Lifeline.ucs || sim.plan.channel === Lifeline.ucs
+        ? "Check mock UCS settings for Liora and " + name + "." : "Offer changed. Review the latest plan.", "warn");
     else if (decision === "Accepted") openBuilder(name);
     modal.close();
     render();
@@ -315,7 +326,7 @@ function reviewOffer(name) {
 function plainProfile(slot) {
   const p = sim.member(owner);
   if (p.plain?.revision !== sim.revision) {
-    p.plain = { revision: sim.revision, healer: owner, gem: 0, number: sim.callNumber(owner), slots: {} };
+    p.plain = { revision: sim.revision, gem: 0, number: sim.callNumber(owner), slots: {} };
   }
   const profile = p.plain;
   profile.slots[slot] ??= { target: sim.targetFor(slot), next: sim.after(slot) };
@@ -345,7 +356,6 @@ function plainBuilder(slot, choices) {
       <div class="line">${portrait(sim.member(owner).index)}<b>${style.direct ? style.name : position(slot)} template</b>${icon("arrow")}${chat ? sim.plan.channelName || sim.plan.channel : "No chat"}</div>
       <div class="plain-fields">
         ${cast ? `<label>Spell gem<select data-plain="gem"><option value="0">Choose 1–12</option>${numberOptions(12, profile.gem)}</select></label>` : ""}
-        ${chat ? field("healer", "Your name") : ""}
         ${chat && tank ? field("target", "Tank name") : ""}
         ${chat && handoff ? field("next", "Next healer") : ""}
         ${chat && sim.joined ? `<label>Local channel<select data-plain="number">${numberOptions(10, profile.number, "/")}</select></label>` : ""}
@@ -397,6 +407,8 @@ function hotbuttons() {
     <div class="types">${Object.entries(types).map(([id, [symbol, title]]) =>
       `<button aria-pressed="${type === id}" data-act="type-${id}">${icon(symbol)}${title}</button>`).join("")}</div>
   </div>`;
+  if (plain && sim.plan.channel === Lifeline.ucs) return `<section class="buttons-page">${heading}
+    <p>Hidden UCS requires Lifeline. Choose a regular call channel in Setup to export plain social commands.</p></section>`;
   if (plain) return `<section class="buttons-page">${heading}${plainBuilder(item.slot, choices)}</section>`;
   const destination = type === "emergency" && sim.plan.channel !== "Tell next" ? sim.callLabel(owner) + " chat"
     : style.direct ? sim.target : sim.after(item.slot) + " next";
@@ -508,6 +520,37 @@ function show(title, html, submit = "") {
       <button type="submit" class="primary">${submit}</button></div>` : ""}
     </form>`;
   modal.showModal();
+}
+
+function mockUcsSettings() {
+  show("Hidden UCS settings", `<p>Simulate who opted in. These choices only affect this browser session. No server connection is made.</p>
+    <div class="fields">${sim.people.map(p => `<label class="check">
+      <input type="checkbox" name="subscriber" value="${p.name}" ${sim.mockUcs.has(p.name) ? "checked" : ""}>
+      ${p.name}${p.status === "Offline" ? " · offline" : ""}</label>`).join("")}</div>
+    <p>All listeners can read shared data. In game, each healer opts in separately on a supported client and server. Choose the call channel independently in Setup.</p>`,
+    "Apply mock settings");
+  $("dialog form").onsubmit = event => {
+    event.preventDefault();
+    sim.setMockUcs(new FormData(event.target).getAll("subscriber"));
+    for (const [who, offer] of library.inbox)
+      if (offer.via === Lifeline.ucs && !sim.mockUcs.has(who)) library.inbox.delete(who);
+    sim.log("Mock UCS settings updated. No plans sent.");
+    modal.close();
+    render();
+  };
+}
+
+function reviewHiddenDistribution() {
+  const selected = sim.recipients.filter(name => sim.ucsReady(name));
+  show("Share via Hidden UCS", `<p>Simulated recipients · ${selected.join(", ")}</p>
+    <p>This shares the plan with all mock listeners. Only assigned healers get an offer. Replies use the same shared channel.</p>
+    <p>Rotation calls still use <b>${sim.plan.channel}</b>. No messages leave this browser.</p>`, "Confirm send");
+  $("dialog form").onsubmit = event => {
+    event.preventDefault();
+    sim.distribute(Lifeline.ucs);
+    modal.close();
+    render();
+  };
 }
 
 function alertSettings() {
@@ -635,12 +678,13 @@ function teamChoices({plan, order, backup}) {
 
 function callsChoices({plan, order}) {
   const style = Lifeline.styles[plan.style];
-  const channels = style.direct ? Lifeline.channels : [...Lifeline.channels.filter(c => !style.callsOnly || c !== "Silent"), "Tell next"];
+  const channels = style.direct ? Lifeline.channels : [...Lifeline.channels.filter(c => !style.callsOnly || c !== "Silent"), "Tell next", Lifeline.ucs];
   const summaries = {
     Raid: "Everyone in your raid can see these messages.",
     Group: "Only your group sees these messages.",
     "Joined channel": "Join on each character with /join. Check your local channel number with /list.",
     "Tell next": "Only the next healer receives the call.",
+    [Lifeline.ucs]: "Enable mock UCS for each healer in Sync. Handoffs use the shared data channel without a chat command.",
     Silent: "Keep the display local. No chat, including emergency calls."
   };
   const numeric = (key, label, min = .5) => `<label>${label}<input name="${key}" type="number" min="${min}" max="60" step=".001" required value="${plan[key]}"></label>`;
@@ -772,6 +816,7 @@ function settings(openLibrary = false) {
     const style = Lifeline.styles[id];
     Object.assign(plan, {style: id, spell: style.spell, interval: style.interval || 3});
     if (style.ownGroup) plan.channel = "Group";
+    if (style.direct && plan.channel === Lifeline.ucs) plan.channel = "Silent";
     if (style.direct && plan.channel === "Tell next" || style.callsOnly && plan.channel === "Silent") plan.channel = "Raid";
     if (id === "stagger") plan.gaps = defaultGaps(draft.order.length).join(", ");
   }
@@ -904,7 +949,9 @@ function settings(openLibrary = false) {
 
   function share(confirm = false) {
     const item = entry();
-    const peers = otherPlayers();
+    const hidden = delivery === Lifeline.ucs;
+    const peers = otherPlayers().filter(name => !hidden || sim.ucsReady(name));
+    const blocked = hidden && (!sim.ucsReady(presetOwner) || !peers.length);
     if (!peers.includes(recipient)) recipient = peers[0];
     const tell = delivery === "Tells";
     const destination = tell ? "a tell to " + recipient : delivery;
@@ -916,8 +963,9 @@ function settings(openLibrary = false) {
       `<p>Includes the name, spell, targets, team, timing and call channel. Each healer reviews a copy. Personal notes, local channel numbers and hotkeys stay private.</p>`,
       draftSummary(item, "Shared settings"), setupButton(confirm ? "share" : "library", "Back")
       + setupButton(confirm ? "send" : "confirm", confirm ? "Send preset" : "Review delivery", "send", "primary",
-        !peers.length || sim.member(presetOwner).status === "Offline"));
-    if (sim.member(presetOwner).status === "Offline" || !peers.length) error("Both healers must be available to share.");
+        blocked || !peers.length || sim.member(presetOwner).status === "Offline"));
+    if (blocked) error("In Sync, enable mock UCS for " + presetOwner + " and another online healer.");
+    else if (sim.member(presetOwner).status === "Offline" || !peers.length) error("Both healers must be available to share.");
     scope.onchange = ({target: field}) => {
       if (field.name === "via") { delivery = field.value; share(); }
       if (field.name === "recipient") recipient = field.value;
@@ -1114,7 +1162,11 @@ function action(id) {
     case "selectlines":
       $("#plain-text").focus();
       return $("#plain-text").select();
-    case "distribute": sim.distribute(route); break;
+    case "ucs": return mockUcsSettings();
+    case "distribute":
+      if (route === Lifeline.ucs) return reviewHiddenDistribution();
+      sim.distribute(route);
+      break;
     case "offer": return reviewOffer(value);
     case "builder": openBuilder(value); break;
     case "ready":

@@ -133,7 +133,7 @@ test("downtime, emergency, skip and local re-sync never cast", function()
     e.act("sos", e.draft("sos").token)
     assert(h.sent[1]:find("Extra heals needed") and e.snapshot().active == "Liora")
     e.act("skip", e.draft("skip").token)
-    assert(h.sent[2]:find("SKIP") and e.snapshot().active == "Aldren")
+    assert(h.sent[2]=="/rsay Skipping Thorne - Aldren next in 3.0s" and e.snapshot().active == "Aldren")
     e.act("run")
     e.act("mark")
     assert(e.snapshot().active == "Mira")
@@ -193,6 +193,45 @@ test("zoning and a refused spell never announce or pass the turn", function()
     assert(#h.casts == 2)
 end)
 
+test("one group press sends one readable handoff, and repeated delivery advances once", function()
+    local c=plan({order="Liora, Aldren",channel="Group",follow=true})
+    local lead,out=fixture("Liora",c)
+    local peer,seen=fixture("Aldren",c)
+    lead.act("run")
+    peer.act("run")
+    local d=lead.draft("heal")
+    assert(d.chat=="/gsay Healing Thorne - Aldren next in 3.0s")
+    lead.act("heal",d.token)
+    lead.act("heal",d.token)
+    assert(#out.casts==1 and #out.sent==1 and out.sent[1]==d.chat)
+    local body=d.chat:sub(7)
+    peer.receive("Liora","Group",body)
+    seen.advance(200)
+    peer.receive("Liora","Group",body)
+    assert(peer.snapshot().turn and peer.snapshot().left==2800)
+    assert(#seen.sent==0 and #seen.casts==0)
+end)
+
+test("legacy tags must match the plan and sender, clean calls must match the whole handoff",function()
+    local c=plan({follow=true,channel="Tell next"})
+    local peer,h=fixture("Aldren",c)
+    local tag=peer.snapshot().tag
+    local legacy="[LL "..tag.."] Liora Healing on Thorne - Aldren next in 3.0s"
+    peer.act("run")
+    for _,bad in ipairs({
+        legacy:gsub(tag,"00000000"),legacy:gsub("Liora","Mira"),
+        "Healing Thorne - Aldren next in 2.0s","Healing Thorne - Mira next in 3.0s",
+        "Healing Other - Aldren next in 3.0s","Healing Thorne - Aldren next in 3.0s extra"
+    }) do
+        peer.receive("Liora","Tell next",bad)
+        assert(not peer.snapshot().turn)
+    end
+    peer.receive("Liora","Tell next",legacy)
+    h.advance(250)
+    peer.receive("Liora","Tell next","Healing Thorne - Aldren next in 3.0s")
+    assert(peer.snapshot().turn and peer.snapshot().left==2750 and #h.casts==0 and #h.sent==0)
+end)
+
 test("matching advisory chat advances the display once without commands", function()
     local sender = fixture("Liora", plan())
     local body = sender.draft("heal").chat:match("^/rsay (.+)$")
@@ -250,7 +289,7 @@ test("relay only calls and pauses for an unavailable next healer", function()
     assert(h.advance(60000).mode == "Listening" and #h.sent == 0)
     e.act("status","Aldren","Break")
     e.act("heal", e.draft("heal").token)
-    assert(#h.casts == 0 and #h.sent == 1 and h.sent[1]:match("^/gsay .* CALL "))
+    assert(#h.casts == 0 and #h.sent == 1 and h.sent[1]=="/gsay Handoff for Thorne - Aldren next")
     assert(e.snapshot().active == "Aldren" and e.snapshot().mode == "Paused")
 end)
 

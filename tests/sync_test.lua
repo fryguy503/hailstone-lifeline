@@ -102,7 +102,7 @@ test("tells address each assigned healer and backup, then require review and exp
     local o = assert(deliver(peer,"Tells",lines))
     assert(o.sender=="Liora" and o.route=="Tells" and o.slot.role=="#2" and o.slot.next=="Aldren")
     assert(o.slot.offset==3 and o.slot.target=="Thorne" and peer.state.inbox=="Liora")
-    assert(o.drafts[1].chat:find("Mira Healing on Thorne %- Aldren next"))
+    assert(o.drafts[1].chat:find("Healing Thorne %- Aldren next"))
     assert(o.drafts[1].line ~= lead.state.draft("heal").line)
     assert(#o.drafts==3 and o.drafts[2].line:find("/lifeline skip ") and o.drafts[3].line:find("/lifeline sos "))
     assert(not peer.state.snapshot().configured and peer.notices==1)
@@ -337,7 +337,7 @@ test("all presets reconstruct the displayed assignment, cadence, call and local 
         elseif name=="Paired CCH" then assert(r.role=="B1" and r.next=="Tamsin")
         elseif name=="Alternating tanks" then assert(r.target=="Vera" and o.drafts[1].effect:find("Vera"))
         elseif name=="Staggered CCH" then assert(r.offset==2.5 and o.config.gaps~="")
-        elseif name=="Call relay" then assert(o.drafts[1].effect=="" and o.drafts[1].chat:find("CALL")) end
+        elseif name=="Call relay" then assert(o.drafts[1].effect=="" and o.drafts[1].chat:find("Handoff for")) end
         assert(peer.act("accept",o.ticket) and peer.view().id==lead.view().id)
         assert(peer.state.draft("heal").token==o.drafts[1].token)
         peer.state.act("run")
@@ -537,7 +537,7 @@ test("Modern preset sharing requires fresh confirmation and an explicit inbox sa
     local function window(h)
         local click,inputs,shown=nil,{},{}
         local function noop() end
-        local ui={SameLine=noop, TextWrapped=noop, Separator=noop, SetNextItemWidth=noop,
+        local ui={SameLine=noop, TextWrapped=noop, Separator=noop, SetNextItemWidth=noop, IsItemHovered=noop,
             BeginChild=function() return true end, EndChild=noop,
             InputText=function(id,current) return inputs[id] or current end}
         local factory=assert(loadfile("lifeline/ui/modern/lib/sharing.lua","t",

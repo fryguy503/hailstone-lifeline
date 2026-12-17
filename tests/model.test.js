@@ -43,7 +43,7 @@ test("emergency only calls for help, skip advances one slot, and rotation wraps"
   advance(750);
   const emergency = chain.draft("Liora", "emergency");
   assert.equal(emergency.lines.length, 1);
-  assert.match(emergency.lines[0], /^\/rsay Emergency on Thorne/);
+  assert.match(emergency.lines[0], /^\/rsay Extra heals needed on Thorne/);
   assert.equal(chain.press(emergency), "");
   assert.equal(chain.events[0].text, emergency.lines[0]);
   assert.equal(chain.remaining, 2250);
@@ -78,7 +78,7 @@ test("an unavailable healer holds the chain and a ready backup covers only one s
   const cover = chain.draft("Brom", "heal", "Liora");
   assert.notEqual(cover.label, chain.draft("Brom", "heal", "Mira").label);
   assert.ok(cover.label.length <= 15);
-  assert.match(cover.lines[2], /Brom casting .*Aldren next/);
+  assert.match(cover.lines[2], /Healing .*Aldren next/);
   assert.equal(chain.press(cover), "");
   assert.equal(chain.active, "Aldren");
   assert.equal(chain.covering, false);
@@ -117,7 +117,7 @@ test("settings and order control exact targeting, spell, channel, and next call"
   assert.deepEqual(chain.draft("Mira", "heal").lines, [
     "/target pc =Venn",
     '/cast "=Light of Dawn"',
-    "/gsay Mira casting Light of Dawn on Venn - Caelis next in 2.5s"
+    "/gsay Healing Venn - Caelis next in 2.5s"
   ]);
   chain.configure({ ...plan, channel: "Tell next" }, chain.order);
   assert.match(chain.draft("Liora", "skip").lines[0], /^\/tell Mira .*Mira next/);
@@ -173,7 +173,7 @@ test("staggered timing waits on missed turns and relay advances only after a man
   assert.equal(chain.active, "Liora");
   assert.ok(chain.events.every(e => !e.text.includes("/cast")));
   const heal = chain.draft("Liora", "heal");
-  assert.match(heal.lines[2], /Greater Healing.*Aldren next in 2.0s/);
+  assert.match(heal.lines[2], /Healing Thorne - Aldren next in 2.0s/);
   chain.configure({ ...chain.plan, style: "relay" }, chain.order);
   assert.equal(chain.valid(heal), false);
   chain.run();
@@ -181,7 +181,7 @@ test("staggered timing waits on missed turns and relay advances only after a man
   assert.equal(chain.mode, "idle");
   assert.equal(chain.tick(), false);
   const call = chain.draft("Liora", "heal");
-  assert.deepEqual(call.lines, ["/rsay Liora handing off Thorne - Aldren next"]);
+  assert.deepEqual(call.lines, ["/rsay Handoff for Thorne - Aldren next"]);
   assert.equal(chain.press(call), "");
   assert.equal(chain.active, "Aldren");
   assert.ok(chain.events.every(e => !e.text.includes("/cast")));
@@ -231,7 +231,7 @@ test("distribution carries a plan revision, requires manual replies and never in
   assert.equal(chain.respond("Aldren", revision, "Accepted"), false);
   assert.equal(chain.respond("Nysera", revision, "Declined"), true);
   assert.equal(chain.respond("Brom", revision, "Accepted", "Complete Heal", "Aldren"), true);
-  assert.match(chain.draft("Brom", "heal", "Aldren").lines[2], /Brom casting .*Nysera next/);
+  assert.match(chain.draft("Brom", "heal", "Aldren").lines[2], /Healing .*Nysera next/);
   assert.match(chain.draft("Aldren", "heal").lines[1], /Remedy/);
   assert.match(chain.draft("Liora", "heal").lines[1], /Complete Heal/);
   assert.equal(chain.syncStatus("Nysera"), "Declined");
@@ -382,23 +382,23 @@ test("joined call channels use each healer's number independently of the distrib
   assert.ok(chain.respond("Aldren", chain.revision, "Accepted", "Remedy", "Aldren", 10));
   assert.equal(chain.member("Aldren").offer.route, "Channel 9");
   assert.equal(chain.callLabel("Aldren"), "/10 RaidHeals");
-  assert.match(chain.draft("Aldren", "heal").lines.at(-1), /^\/10 Aldren .*Nysera next/);
-  assert.match(chain.draft("Liora", "skip").lines[0], /^\/6 Liora skipping/);
-  assert.match(chain.draft("Aldren", "emergency").lines[0], /^\/10 Emergency/);
+  assert.match(chain.draft("Aldren", "heal").lines.at(-1), /^\/10 Healing .*Nysera next/);
+  assert.match(chain.draft("Liora", "skip").lines[0], /^\/6 Skipping/);
+  assert.match(chain.draft("Aldren", "emergency").lines[0], /^\/10 Extra heals needed on/);
 });
 
 test("manual social export has at most one player-initiated gem request, no targeting and no active actions", () => {
   const { chain } = rehearsal();
-  const profile = { gem: 12, target: "Velora", healer: "Dawn", next: "Ari", number: 2 };
+  const profile = { gem: 12, target: "Velora", next: "Ari", number: 2 };
   const plain = (type, values = profile) => chain.plainSocial("Liora", type, "Liora", values);
-  assert.deepEqual(plain("heal"), ["/cast 12", "/rsay Dawn casting on Velora - Ari next in 3.0s"]);
+  assert.deepEqual(plain("heal"), ["/cast 12", "/rsay Healing Velora - Ari next in 3.0s"]);
   for (const gem of [0, 13, 1.2, "1\n/cast 2", undefined]) assert.deepEqual(plain("heal", { ...profile, gem }), []);
-  for (const key of ["healer", "target", "next"]) assert.deepEqual(plain("heal", { ...profile, [key]: "/cast 4" }), []);
+  for (const key of ["target", "next"]) assert.deepEqual(plain("heal", { ...profile, [key]: "/cast 4" }), []);
   chain.configure({ ...chain.plan, channel: "Tell next" }, chain.order);
-  assert.deepEqual(plain("skip"), ["/tell Ari Dawn skipping Velora - Ari next in 3.0s"]);
-  assert.deepEqual(plain("emergency"), ["/tell Ari Dawn needs extra heals on Velora"]);
+  assert.deepEqual(plain("skip"), ["/tell Ari Skipping Velora - Ari next in 3.0s"]);
+  assert.deepEqual(plain("emergency"), ["/tell Ari Extra heals needed on Velora"]);
   assert.deepEqual(chain.plainSocial("Brom", "heal", "Liora", { ...profile, gem: 4 }),
-    ["/cast 4", "/tell Ari Dawn casting on Velora - Ari next in 3.0s"]);
+    ["/cast 4", "/tell Ari Healing Velora - Ari next in 3.0s"]);
   chain.configure({ ...chain.plan, channel: "Joined channel", channelName: "Healing", channelNumber: 6 }, chain.order);
   assert.ok(plain("heal")[1].startsWith("/2 "));
   assert.deepEqual(plain("heal", { ...profile, number: -1 }), []);
@@ -554,6 +554,72 @@ test("personal libraries support edits, rename, copies and deletion without appl
   assert.equal(chain.active, "Mira");
   assert.equal(chain.idle, true);
   assert.equal(chain.cycle, 14.5);
+});
+
+test("mock UCS is opt-in and keeps readiness separate from ordinary call channels", () => {
+  const {chain} = rehearsal();
+  const {revision} = chain;
+  assert.equal(chain.distribute("Hidden UCS"), false);
+  assert.equal(chain.setMockUcs(["Unknown"]), false);
+  assert.equal(chain.setMockUcs(["Liora", "Aldren", "Elowen", "Mira"]), true);
+  chain.setStatus("Mira", "Offline");
+  assert.ok(chain.distribute("Hidden UCS"));
+  assert.equal(chain.syncStatus("Aldren"), "Pending");
+  for (const name of ["Mira", "Elowen", "Brom"]) assert.equal(chain.syncStatus(name), "Not sent");
+  assert.match(chain.draft("Liora", "heal").lines.at(-1), /^\/rsay Healing/);
+  assert.ok(chain.respond("Aldren", revision, "Accepted"));
+  chain.setMockUcs(["Liora"]);
+  assert.equal(chain.respond("Aldren", revision, "Ready"), false);
+  chain.setMockUcs(["Liora", "Aldren"]);
+  assert.ok(chain.respond("Aldren", revision, "Ready"));
+  assert.match(chain.events[0].text, /Liora via mock UCS/);
+  assert.ok(chain.distribute("Raid"));
+  assert.equal(chain.syncStatus("Aldren"), "Pending");
+  assert.ok(chain.respond("Aldren", revision, "Declined"));
+  assert.match(chain.events[0].text, /tell Liora/);
+  assert.equal(chain.active, "Liora");
+  assert.equal(chain.revision, revision);
+});
+
+test("mock hidden handoffs never export plain commands or advance for a disconnected healer", () => {
+  const {chain} = rehearsal();
+  const plan = {...chain.plan, channel: "Hidden UCS"};
+  assert.equal(chain.configure({...plan, style: "tank"}, chain.order), false);
+  assert.ok(chain.configure(plan, chain.order));
+  assert.ok(chain.distribute("Tells"));
+  assert.equal(chain.respond("Aldren", chain.revision, "Accepted"), false);
+  const item = chain.draft("Liora", "heal");
+  assert.match(item.lines.at(-1), /^Mock UCS · Healing Thorne - Aldren/);
+  assert.deepEqual(chain.plainSocial("Liora", "heal", "Liora", {gem: 5, target: "Thorne", next: "Aldren"}), []);
+  const before = chain.events.length;
+  assert.match(chain.press(item), /needs mock UCS/);
+  assert.equal(chain.active, "Liora");
+  assert.equal(chain.events.length, before);
+  chain.setMockUcs(["Liora", "Aldren"]);
+  assert.ok(chain.respond("Aldren", chain.revision, "Accepted"));
+  assert.equal(chain.press(item), "");
+  assert.equal(chain.active, "Aldren");
+  assert.match(chain.events[0].text, /^Mock UCS/);
+  assert.equal(chain.press(chain.draft("Aldren", "skip")), "");
+  assert.match(chain.events[0].text, /^Mock UCS · Skipping/);
+});
+
+test("hidden preset rehearsal shares only with mock listeners and still requires review", () => {
+  const {chain} = rehearsal();
+  const book = new Lifeline.PresetBook(chain);
+  const draft = {plan: {...chain.plan, channel: "Hidden UCS"}, order: chain.order, backup: "Brom"};
+  assert.equal(book.save("Liora", "Tank team", draft), "");
+  assert.deepEqual(book.send("Liora", "Tank team", "Hidden UCS"), []);
+  chain.setMockUcs(["Liora", "Elowen", "Mira"]);
+  chain.setStatus("Mira", "Offline");
+  assert.deepEqual(book.send("Liora", "Tank team", "Hidden UCS"), ["Elowen"]);
+  const offer = book.inbox.get("Elowen");
+  assert.equal(offer.via, "Hidden UCS");
+  assert.deepEqual(book.list("Elowen"), []);
+  assert.equal(book.receive("Elowen", offer, "My team"), "");
+  assert.equal(book.list("Elowen")[0].plan.channel, "Hidden UCS");
+  assert.equal(chain.plan.channel, "Raid");
+  assert.equal(chain.syncStatus("Elowen"), "Not sent");
 });
 
 test("a shared preset carries typed fields, requires review and cannot replace a saved name", () => {

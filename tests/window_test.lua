@@ -217,3 +217,54 @@ local after=state.snapshot()
 assert(before.revision==after.revision and before.mode=="Running" and after.mode==before.mode)
 assert(before.active==after.active and before.left==after.left and after.config.target=="Vera" and casts==1 and calls==5)
 print("Modern preset editing, reorder, rename, copy, delete, sharing and live draft isolation passed")
+
+local frames={}
+local joining=false
+function host.ucsStatus() return host.ucsEnabled and (joining and "joining" or "ready") or "off" end
+function host.setUcs(enabled) host.ucsEnabled=enabled return true end
+function host.sendUcs(line) frames[#frames+1]=line return true end
+local selection
+function ui.BeginCombo(id) return id==selection end
+function ui.Selectable(label)
+    if label=="Hidden UCS" then selection=nil return true end
+    return false
+end
+function ui.EndCombo() end
+draw("Sync")
+draw("Distribute")
+selection="##distribution"
+draw()
+assert(not selection and not host.ucsEnabled)
+joining=true
+draw("Hidden UCS")
+assert(host.ucsEnabled and state.snapshot().ucs=="joining")
+joining=false
+draw("Redistribute hotkeys")
+draw("Confirm send")
+assert(sync.action("view").route=="Hidden UCS" and #frames==0)
+ms=ms+1300
+sync.pulse()
+assert(frames[1]:match("^SY1 P ") and calls==5)
+sync.cancel()
+draw("Presets")
+selection="##presetRoute"
+draw()
+assert(not selection)
+draw("Review share")
+draw("Confirm send")
+ms=ms+1300
+sync.pulse()
+assert(frames[2]:match("^SY1 T ") and calls==5)
+sync.cancel()
+draw("Setup")
+draw("3   Timing & calls")
+selection="##channel"
+draw()
+assert(not selection)
+draw("4   Review")
+draw("Save plan")
+assert(state.config.channel=="Hidden UCS" and state.draft("heal").chat:match("^Hidden UCS"))
+draw("Sync")
+draw("Hidden UCS")
+assert(not host.ucsEnabled and calls==5 and casts==1)
+print("Modern Hidden UCS opt-in, hotkeys, presets, independent call route and opt-out passed")
