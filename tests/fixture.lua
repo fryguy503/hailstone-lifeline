@@ -2,6 +2,19 @@
 local engine = dofile("lib/engine.lua")
 engine.presets = dofile("lib/presets.lua")
 return function(mode)
+    -- Simulate only the clicks leading to a review in the offline demo.
+    local clicks=({["compact-swap"]={"Swap to target"},["compact-delay"]={"Delay","+0.1 s"}})[mode]
+    if clicks then
+        mode="compact"
+        local button=ui.Button
+        ui.Button=function(label,...)
+            local pressed=button(label,...)
+            if label~=clicks[1] then return pressed end
+            table.remove(clicks,1)
+            if #clicks==0 then ui.Button=button end
+            return true
+        end
+    end
     local time = 0
     local function forbidden() error("No game actions in the preview") end
     local sent={}
@@ -49,6 +62,7 @@ return function(mode)
         host.ucsStatus=function() return "ready" end
         host.raidMember=function(name) return (e.roster[name:lower()] or {}).name end
         host.raidTank=host.raidMember
+        host.currentTarget=function() return e.current end
         host.raidLeader=function() return host.ucsLeader end
         host.raidDead=function() return false end
         local connect=dofile("lib/sync.lua")

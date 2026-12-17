@@ -2,11 +2,11 @@
 return function(u)
     local button,text,at,combo,fit=u.button,u.text,u.at,u.combo,u.fit
     local blue,pale,dim,green,gold,violet=u.blue,u.pale,u.dim,u.green,u.gold,u.violet
-    local tab,scope,token,pending,field,candidate,seconds,policy,notice
+    local tab,scope,token,pending,field,candidate,seconds,policy,notice,quick
     local accessNames={Coordinator="Coordinator only", Delegates="Named delegates", Everyone="Any raid member"}
     local choices={accessNames.Coordinator,accessNames.Delegates,accessNames.Everyone}
     local function reset()
-        tab,scope,token,pending,policy,notice=nil,nil,nil,nil,nil,nil
+        tab,scope,token,pending,policy,notice,quick=nil,nil,nil,nil,nil,nil,nil
         field,candidate,seconds="target","",""
     end
     local function hint(label)
@@ -141,45 +141,63 @@ return function(u)
     -- Use whole milliseconds here, as the controller does. Fractional gaps in
     -- a continuous chain may otherwise appear just outside the accepted range.
     local function ms(value) return math.floor(value*1000+0.5) end
-    local function timingPreview(v,value)
+    local function timingPreview(v,value,small)
         local delta=ms(value)-ms(v.delay)
         local low=ms(v.minGap or v.delay)+delta
         local high=ms(v.maxGap or v.delay)+delta
         local valid=low>=500 and high<=60000
         local span=gap(low/1000)..(low==high and "" or " to "..gap(high/1000))
-        local cycle=v.cycle and v.count and ("      Cycle   "..gap(v.cycle).." to "..gap((ms(v.cycle)+v.count*delta)/1000)) or ""
-        text(valid and blue or gold,("Each gap   %+gs      New gaps   %s"):format(delta/1000,span)..cycle)
+        local cycle=v.cycle and v.count and ("Cycle   "..gap(v.cycle).." to "..gap((ms(v.cycle)+v.count*delta)/1000)) or ""
+        local summary=("Each gap   %+gs"):format(delta/1000)..(small and "" or "      New gaps   "..span).."      "..cycle
+        text(valid and blue or gold,small and fit(summary,350) or summary)
+        if small and ui.IsItemHovered() then ui.SetTooltip(summary.."     New gaps   "..span) end
         if not valid then
-            text(gold,"Every gap must stay between 0.5 and 60 seconds. Adjust the first gap.")
+            text(gold,small and "Keep all gaps within 0.5 to 60 seconds." or "Every gap must stay between 0.5 and 60 seconds. Adjust the first gap.")
         elseif v.preset=="No downtime CCH" and ms(value)~=ms(v.baseDelay) then
-            text(gold,"This overrides the no-downtime cycle. Check cast and reuse times for each healer.")
+            text(gold,small and "Overrides the no-downtime cycle." or "This overrides the no-downtime cycle. Check cast and reuse times for each healer.")
         elseif delta<0 then
-            text(gold,"A shorter cycle may leave spells unavailable. Verify spell timing before sending.")
+            text(gold,small and "Shorter cycle. Check spell reuse times." or "A shorter cycle may leave spells unavailable. Verify spell timing before sending.")
+        elseif small then
+            text(dim,"Applies at the next handoff.")
         end
         return valid
+    end
+    local function footerLabel(label,tint,scale)
+        local x,y=ui.GetCursorScreenPos()
+        u.draw(x,y+5*scale,tint,label,15)
+        ui.Dummy(1,25*scale)
+    end
+    local function editGap(v,scale,small)
+        if small then footerLabel("Gap   "..gap(v.delay),dim,scale) else text(dim,"New gap (s)") end
+        at(118)
+        ui.SetNextItemWidth((small and 82 or 112)*scale)
+        seconds=ui.InputText("##liveSeconds",seconds,10)
+        for _,delta in ipairs({-0.1,0.1}) do
+            ui.SameLine()
+            if button(delta<0 and "-0.1 s" or "+0.1 s",small and 73 or 84) then
+                seconds=("%.1f"):format(math.max(0.5,math.min(60,(tonumber(seconds) or v.delay)+delta)))
+            end
+        end
+        if not small then
+            hint("Enter 0.5 to 60 seconds in tenths. Each gap shifts by the same amount, starting at the next handoff. Your current turn continues.")
+        end
+        local value=(seconds:match("^%d+$") or seconds:match("^%d*%.%d$")) and tonumber(seconds)
+        local valid=value and value>=0.5 and value<=60 and value~=v.delay
+        if valid then
+            valid=timingPreview(v,value,small)
+        elseif small then
+            text(dim,"Set a different gap in tenths of a second.")
+            text(dim,"0.5 to 60s   /   Starts at the next handoff.")
+        elseif seconds~="" then text(gold,"Choose a different first gap within the range.") end
+        return valid and value
     end
     local function delay(s,v,scale)
         if not v.timed then hint("A call relay has no timed handoff to change.") return end
         text(pale,(v.preset or "Timed rotation").."       /       Original gap   "..gap(v.baseDelay).."       /       Cycle   "..gap(v.cycle))
         if v.warning and v.warning~="" then text(gold,v.warning) end
         if not v.canDelay then hint("Delay changes unavailable. "..reason(v)) return end
-        text(dim,"New gap (s)")
-        at(118)
-        ui.SetNextItemWidth(112*scale)
-        seconds=ui.InputText("##liveSeconds",seconds,10)
-        for _,delta in ipairs({-0.1,0.1}) do
-            ui.SameLine()
-            if button(delta<0 and "-0.1 s" or "+0.1 s",84) then
-                seconds=("%.1f"):format(math.max(0.5,math.min(60,(tonumber(seconds) or v.delay)+delta)))
-            end
-        end
-        hint("Enter 0.5 to 60 seconds in tenths. Each gap shifts by the same amount, starting at the next handoff. Your current turn continues.")
-        local value=(seconds:match("^%d+$") or seconds:match("^%d*%.%d$")) and tonumber(seconds)
-        local valid=value and value>=0.5 and value<=60 and value~=v.delay
-        if valid then
-            valid=timingPreview(v,value)
-        elseif seconds~="" then text(gold,"Choose a different first gap within the range.") end
-        if button("Review change",164,"blue",s.preview or not valid) then
+        local value=editGap(v,scale,false)
+        if button("Review change",164,"blue",s.preview or not value) then
             planReview(v,"adjust",{field="delay",value=value},"First gap   /   "..gap(v.delay),"First gap   /   "..gap(value))
         end
     end
@@ -245,6 +263,25 @@ return function(u)
         if pending.value.field=="delay" then return v.canDelay end
         return v.canTank and validTank(s,v,pending.value.field,pending.value.value)
     end
+    local function announcement(p,v,delta,small)
+        if delta.reviewed==nil then
+            delta.reviewed=p.sync("previewLive",v.token,delta) or false
+            if delta.announce==nil then delta.announce=true end
+        end
+        if type(delta.reviewed)=="string" then
+            delta.announce=ui.Checkbox("Announce to "..v.noticeRoute,delta.announce)
+            if small then
+                text(dim,delta.announce and fit(delta.reviewed,350) or "Lifeline only")
+                if delta.announce and ui.IsItemHovered() then ui.SetTooltip(delta.reviewed) end
+            elseif delta.announce then ui.TextWrapped(delta.reviewed) end
+        else
+            delta.announce=false
+            if small then
+                text(gold,"Visible channel unavailable.")
+                text(dim,"Lifeline only")
+            else hint("Visible channel unavailable. This change will only go to Lifeline.") end
+        end
+    end
     local function confirm(p,s,v)
         local leave=pending.action=="leaveLive"
         local permission=pending.action=="permissions"
@@ -262,19 +299,7 @@ return function(u)
         if not leave then
             if pending.value.field=="delay" then allowedNow=timingPreview(v,pending.value.value) and allowedNow end
             hint("Send to "..(s.ucsAudience or "Hidden UCS")..". Only participants following this session apply changes. No spell is cast.")
-            if not permission and v.noticeRoute then
-                local delta=pending.value
-                if delta.reviewed==nil then
-                    delta.reviewed=p.sync("previewLive",pending.token,delta) or false
-                    delta.announce=type(delta.reviewed)=="string"
-                end
-                if type(delta.reviewed)=="string" then
-                    delta.announce=ui.Checkbox("Announce to "..v.noticeRoute,delta.announce)
-                    if delta.announce then ui.TextWrapped(delta.reviewed) end
-                else
-                    hint("Visible channel unavailable. This change will only go to Lifeline.")
-                end
-            end
+            if not permission and v.noticeRoute then announcement(p,v,pending.value,false) end
         end
         if not allowedNow then text(gold,"Conditions changed. Cancel and review again.") end
         if button("Cancel",116) then pending=nil return end
@@ -332,5 +357,96 @@ return function(u)
         local message=notice or (v.message~="" and v.message) or "Every cast needs a player press."
         return fit(message,742)
     end
-    return render,reset
+    -- Keep raid edits below the heal buttons. Discard a review when its
+    -- authority, session or selected target stops matching what opened it.
+    local function compactState(p,s)
+        if not s.compact then quick=nil return nil,0 end
+        local v=s.liveActive and s.ucs=="ready" and p.sync and p.sync("live")
+        if not v or not v.active or not (v.canTank or v.canDelay) then
+            quick,notice=nil,nil
+            return nil,0
+        end
+        if quick and (quick.token~=v.token or quick.scope~=s.ucsScope
+            or (quick.delay and not v.canDelay)
+            or (not quick.delay and (not v.canTank or quick.target~=s.current
+                or not validTank(s,v,"target",quick.target)))) then
+            notice=quick.target and quick.target~=s.current and "Target changed. Review again." or "Session changed. Review again."
+            quick=nil
+        end
+        if not quick then return v,notice and 65 or 43 end
+        local rows=quick.delay and 122 or v.second and v.second~="" and 97 or 87
+        return v,rows+(v.noticeRoute and 55 or 22)
+    end
+    local function compactControls(p,s,v,scale)
+        ui.Separator()
+        if not quick then
+            footerLabel("LIVE",blue,scale)
+            if v.canTank then
+                at(64)
+                local eligible=validTank(s,v,"target",s.current)
+                if button("Swap to target",137,"blue",not eligible) then
+                    notice=nil
+                    quick={target=s.current,token=v.token,scope=s.ucsScope}
+                end
+                if ui.IsItemHovered() then
+                    ui.SetTooltip(eligible and "Review swap to "..s.current or "Target a different living raid member in your zone.")
+                end
+            end
+            if v.canDelay then
+                at(v.canTank and 210 or 64)
+                if button("Delay",74,"blue") then
+                    notice=nil
+                    quick={delay=true,token=v.token,scope=s.ucsScope}
+                    seconds=("%g"):format(v.delay)
+                end
+                ui.SameLine()
+                text(dim,gap(v.delay))
+                if ui.IsItemHovered() then ui.SetTooltip("Current first gap") end
+            end
+            if notice then
+                text(gold,fit(notice,350))
+                if ui.IsItemHovered() then ui.SetTooltip(notice) end
+            end
+            return
+        end
+        local key,value
+        if quick.delay then
+            key,value="delay",editGap(v,scale,true)
+        else
+            local pair=v.second and v.second~=""
+            if pair then
+                quick.slot=combo("quickTank",quick.slot or "Replace...",{"First tank","Second tank"},137)
+                if quick.slot=="First tank" then key="target" elseif quick.slot=="Second tank" then key="second" end
+                ui.SameLine()
+                text(blue,fit("Swap to "..quick.target,200))
+                if ui.IsItemHovered() then ui.SetTooltip(quick.target) end
+            else
+                key="target"
+                text(blue,"TANK SWAP   /   Next heal press")
+            end
+            local label=key and (v[key].."  →  "..quick.target) or "Choose which tank to replace."
+            text(pale,fit(label,350))
+            if ui.IsItemHovered() then ui.SetTooltip(label) end
+            if key then value=quick.target end
+        end
+        local delta=quick.delta
+        if value and (not delta or delta.field~=key or delta.value~=value) then
+            delta={field=key,value=value,fromTarget=not quick.delay,announce=delta and delta.announce}
+            quick.delta=delta
+        end
+        if not v.noticeRoute then text(dim,"Lifeline only")
+        elseif value then announcement(p,v,delta,true)
+        else ui.Dummy(1,48*scale) end
+        if button("Cancel",100) then quick=nil return end
+        at(214)
+        if button(quick.delay and "Apply delay" or "Confirm swap",146,"main",s.preview or not value) then
+            local request=quick
+            quick=nil
+            if not p.sync("adjust",request.token,delta) then
+                local current=p.sync("live")
+                notice=current and current.message or "Change declined. Review again."
+            end
+        end
+    end
+    return render,reset,compactState,compactControls
 end

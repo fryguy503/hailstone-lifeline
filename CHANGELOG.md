@@ -2,6 +2,7 @@
 
 ## 0.5.1 (unreleased)
 
+- Compact view shows **Swap to target** and **Delay** below the healing controls when you have permission. Review and confirm each change without leaving the countdown.
 - New raid rotations use quiet UCS for sharing and readable `/rsay` calls by default. Choose a visible joined channel for handoffs or review an optional swap or delay announcement before sending.
 - Open **Live** from either view to change tanks or adjust upcoming gaps without resetting the current countdown. Saved plans and command buttons stay intact. Following live edits and joining as an observer are player choices.
 - Coordinators can grant tank and timing permissions independently, name up to three delegates or let the raid edit. Optional failover covers confirmed death, a link-dead flag or 15 seconds without contact during zoning or a disconnect.

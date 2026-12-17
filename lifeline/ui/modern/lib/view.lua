@@ -67,7 +67,8 @@ local function status(p,s,who)
     ui.PopStyleColor()
     if result ~= current then p.act("status",who,result) end
 end
-local live,resetLive
+local live,resetLive,compactState,compactControls
+local compactSize
 local function change(tab)
     resetLive()
     liveStep=nil
@@ -78,8 +79,8 @@ local function openLive(step)
     change("Live")
     liveStep=step
 end
-live,resetLive=dofile("lib/live.lua")({
-    button=button,text=text,at=at,combo=combo,fit=fit,color=color,
+live,resetLive,compactState,compactControls=dofile("lib/live.lua")({
+    button=button,text=text,at=at,combo=combo,fit=fit,color=color,draw=draw,
     sync=function(step) change("Sync") requested=step end,
     blue=blue,pale=pale,dim=dim,green=green,gold=gold,violet=violet
 })
@@ -170,7 +171,7 @@ local function dial(s)
     draw(x+185*scale,y+103*scale,blue,s.next,20)
     ui.Dummy(w,176*scale)
 end
-local function compact(p,s)
+local function compact(p,s,controls)
     local pending=s.inbox or s.presetInbox
     if button(pending and "Sync!" or "Full",55,"blue") then p.act(pending and "sync" or "full") end
     ui.SameLine()
@@ -195,8 +196,9 @@ local function compact(p,s)
         ui.SameLine()
         text(dim,s.covering and "For "..s.scheduled or "Backup  "..(s.config.backup ~= "" and s.config.backup or "None"))
     end
-    text(s.mode == "Missed" and gold or dim,s.message)
+    text(s.mode == "Missed" and gold or dim,fit(s.message,350))
     if ui.IsItemHovered() then ui.SetTooltip(s.message) end
+    if controls then compactControls(p,s,controls,scale) end
 end
 
 local function roster(p,s)
@@ -488,10 +490,21 @@ function view.draw(p,api)
     local small = s.compact
     if small and page=="Live" then change("Chain") end
     local tall=page=="Setup" or page=="Sync" or page=="Live"
-    local width,height = (small and 378 or 792)*scale,(small and (s.chain and 244 or 213) or tall and 610 or 540)*scale
-    ui.SetNextWindowSize(width,height,ui.Cond.FirstUseEver)
+    local controls,extra=compactState(p,s)
+    local width,height = (small and 378 or 792)*scale,(small and ((s.chain and 244 or 213)+extra) or tall and 610 or 540)*scale
+    -- Grow only the footer, keeping the player's chosen size when the review closes.
+    local resize=small and compactSize and compactSize.extra~=extra
+    if resize then
+        local h=math.max(height,compactSize.height+(extra-compactSize.extra)*scale)
+        ui.SetNextWindowSize(compactSize.width,h,ui.Cond.Always)
+        local y=math.floor(math.max(0,math.min(compactSize.anchor,io.height-h)))
+        ui.SetNextWindowPos(compactSize.x,y,ui.Cond.Always)
+        compactSize.y=y
+    else
+        ui.SetNextWindowSize(width,height,ui.Cond.FirstUseEver)
+        ui.SetNextWindowPos((io.width-width)/2,(io.height-height)/2,ui.Cond.FirstUseEver)
+    end
     ui.SetNextWindowSizeConstraints(width,math.min(height,io.height),math.max(width,io.width),math.max(height,io.height))
-    ui.SetNextWindowPos((io.width-width)/2,(io.height-height)/2,ui.Cond.FirstUseEver)
     local n = 0
     for key,c in pairs(colors) do color(key,c) n=n+1 end
     ui.PushStyleVar(ui.StyleVar.WindowRounding,8*scale)
@@ -503,7 +516,14 @@ function view.draw(p,api)
     local title = "Lifeline   /   "..s.me..(s.preview and "   /   Offline example" or "")
     local visible,open = ui.Begin(title..(small and "###LifelineCompact" or "###LifelineFull"),true,ui.WindowFlags.NoCollapse)
     if visible then
-        if small then compact(p,s) else full(p,s,api) end
+        if small then
+            compactSize=compactSize or {}
+            local x,y=ui.GetWindowPos()
+            if y~=compactSize.y then compactSize.anchor=y end
+            compactSize.x,compactSize.y,compactSize.extra=x,y,extra
+            compactSize.width,compactSize.height=ui.GetWindowSize()
+            compact(p,s,controls)
+        else full(p,s,api) end
     end
     ui.End()
     ui.PopFont()

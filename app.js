@@ -121,11 +121,25 @@ function lanes() {
 function liveStrip() {
   if (sim.style.direct) return "";
   const session = sim.live;
-  const hint = session ? session.history[0] || "Liora · " + session.rules.role
+  const hint = session ? session.history[0] || (compact ? "" : "Liora · ") + session.rules.role
     : "Tank swaps & delay · share in Sync first";
   return `<div class="live-strip">
     <button data-act="live" title="Review live raid controls">${icon("shield", 14)}Live</button>
+    ${compact && session ? `<select id="operator" aria-label="Simulate live controls as" title="Simulate live controls as">
+      ${options(sim.raidNames, session.actor)}</select>` : ""}
     <span class="${session ? "accent" : "dim"}">${sim.fallbackReason ? "Raid fallback · " + sim.fallbackReason + " · " : ""}${hint}</span>
+  </div>`;
+}
+
+function quickControls() {
+  const {tank, delay, target} = sim.quickActions;
+  if (!tank && !delay) return "";
+  return `<div class="quick-controls" role="group" aria-label="Live adjustments">
+    ${tank ? `<select id="quick-target" aria-label="Simulated current target" title="Simulate targeting a living raid tank">
+        <option value="">${sim.replacementTanks.length ? "Target…" : "No target"}</option>
+        ${options(sim.replacementTanks, target)}</select>
+      <button data-act="quick-tank" ${target ? "" : "disabled"}>Swap to target</button>` : ""}
+    ${delay ? '<button data-act="quick-delay">Delay</button>' : ""}
   </div>`;
 }
 
@@ -150,6 +164,7 @@ function compactPanel() {
       </div>
     </div>
     ${buttons()}
+    ${quickControls()}
   </section>`;
 }
 
@@ -550,7 +565,7 @@ function show(title, html, submit = "") {
   modal.showModal();
 }
 
-function liveControls(section = "tank", actor = "Liora") {
+function liveControls(section = "tank", actor = sim.live?.actor, quick = false) {
   const session = sim.live;
   if (!session) {
     show("Live raid controls", `<h3>Switch tanks or adjust timing during a rotation</h3>
@@ -566,6 +581,11 @@ function liveControls(section = "tank", actor = "Liora") {
   const listening = applied.has(actor);
   const assigned = sim.recipients.includes(actor);
   const denied = section !== "raid" && sim.liveDenied(actor, section);
+  const selected = sim.quickActions.target;
+  if (quick && (denied || (section === "tank" && !selected))) {
+    sim.log(denied || "Select a living raid tank first.", "warn");
+    return render();
+  }
   const rulesText = rules.role + (rules.delegates.length ? " · " + rules.delegates.join(", ") : "");
   const sections = {tank: "Tank", delay: "Delay", permissions: "Permissions", raid: "Raid"};
   const check = (id, title, checked, value = "") => `<label class="check">
@@ -581,18 +601,26 @@ function liveControls(section = "tank", actor = "Liora") {
     ${session.history.length ? `<details><summary class="accent">Last change #${session.seq} · ${session.history[0]}</summary>
       ${session.history.slice(1).map((entry, i) => `<p>#${session.seq - i - 1} · ${entry}</p>`).join("") || "<p>No earlier changes.</p>"}</details>` : ""}
   </div>`;
+  const error = message => {
+    if (modal.open) $("dialog [role=alert]").textContent = message;
+    else { sim.log(message, "warn"); render(); }
+  };
+  if (quick && section === "tank" && !alternate)
+    return confirmReview(sim.reviewLive(actor, "tank", {slot: "target", name: selected}, true));
   let controls;
   if (section === "tank") {
-    const choices = Lifeline.tanks.filter(name =>
-      sim.health.get(name) === "Alive" && name !== current.target && name !== current.second);
+    const choices = sim.replacementTanks;
     controls = `${alternate ? `<label>Tank slot<select name="slot">
         <option value="target">First tank · ${current.target}</option>
         <option value="second">Second tank · ${current.second}</option></select></label>` : ""}
-      <label>Living raid tank<select name="tank" required><option value="">Choose replacement…</option>
-        ${options(choices)}</select></label>
+      ${quick ? `<h3>Current target · ${selected}</h3>` : `<label>Living raid tank<select name="tank" required><option value="">Choose replacement…</option>
+        ${options(choices)}</select></label>`}
       <p>${choices.length ? "Changes the target on each follower’s next press. This won’t redirect a cast in progress." : "No replacements available. Check the raid roster."}</p>`;
   } else if (section === "delay") {
-    controls = `<label>First gap (seconds)<input type="number" name="seconds" value="${first.toFixed(1)}" min="0.5" max="60" step="0.1" required></label>
+    controls = `<div class="live-stepper">
+      <button type="button" data-step="-1" aria-label="Decrease delay by 0.1 seconds">−0.1</button>
+      <label>First gap (seconds)<input type="number" name="seconds" value="${first.toFixed(1)}" min="0.5" max="60" step="0.1" required></label>
+      <button type="button" data-step="1" aria-label="Increase delay by 0.1 seconds">+0.1</button></div>
       <p>From 0.5 to 60 seconds in tenths. Every gap shifts by the same amount starting at the next handoff. The current timer and turn stay in place.</p>
       ${sim.plan.gaps ? `<p class="accent">Current gaps · ${gaps.map(fmt).join(" / ")}</p>` : ""}`;
   } else if (section === "permissions") {
@@ -621,15 +649,16 @@ function liveControls(section = "tank", actor = "Liora") {
         <select data-health="${name}">${options(name === coordinator ? Lifeline.coordinatorStates : Lifeline.health, sim.health.get(name))}</select></label>`).join("")}</div>
       <p>Try Zoning or Disconnected for 15 seconds, then choose Alive to restore normal access. Enable fallback in Permissions first.</p>`;
   }
-  show("Live raid controls", `${header}
+  const navigation = quick ? `<p>Adjusting as <b>${actor}</b></p>` : `
     <label>Simulate as<select id="actor">${options(sim.raidNames, actor)}</select></label>
     <div class="live-tabs">${Object.entries(sections).map(([key, name]) =>
-      `<button type="button" data-live="${key}" aria-pressed="${section === key}">${name}</button>`).join("")}</div>
+      `<button type="button" data-live="${key}" aria-pressed="${section === key}">${name}</button>`).join("")}</div>`;
+  const title = quick ? (section === "tank" ? "Swap to target" : "Adjust delay") : "Live raid controls";
+  show(title, `${header}${navigation}
     <fieldset class="live-fields" ${denied ? "disabled" : ""}>${controls}</fieldset>
     <p class="warn" role="alert">${denied || ""}</p>`, denied || section === "raid" ? "" : "Review change");
   const form = $("dialog form");
   const fields = form.elements;
-  const error = message => { $("dialog [role=alert]").textContent = message; };
   if (rules.fallback && !sim.fallbackReason && sim.contactGraceLeft) {
     const update = () => {
       if (!modal.open || !form.isConnected || sim.live !== session) return;
@@ -640,6 +669,12 @@ function liveControls(section = "tank", actor = "Liora") {
     update();
   }
   form.onclick = ({target}) => {
+    if (target.dataset.step) {
+      const seconds = fields.seconds;
+      const amount = Math.round((seconds.valueAsNumber || first) * 10) + Number(target.dataset.step);
+      seconds.value = (Math.max(5, Math.min(600, amount)) / 10).toFixed(1);
+      error("");
+    }
     if (target.dataset.live) liveControls(target.dataset.live, actor);
     if (target.id === "end-session") return confirmReview(sim.reviewLive(actor, "end"));
     if (target.id === "membership" || target.id === "refresh-session") {
@@ -649,7 +684,11 @@ function liveControls(section = "tank", actor = "Liora") {
     }
   };
   form.onchange = ({target}) => {
-    if (target.id === "actor") return liveControls(section, target.value);
+    if (target.id === "actor") {
+      sim.selectOperator(target.value);
+      render();
+      return liveControls(section);
+    }
     if (target.name === "role") $("#delegates").hidden = target.value !== "Named delegates";
     if (target.dataset.health) {
       sim.setHealth(target.dataset.health, target.value);
@@ -660,12 +699,12 @@ function liveControls(section = "tank", actor = "Liora") {
   form.onsubmit = event => {
     event.preventDefault();
     if (denied || section === "raid") return;
-    const input = section === "tank" ? {slot: fields.slot?.value || "target", name: fields.tank.value}
+    const input = section === "tank" ? {slot: fields.slot?.value || "target", name: quick ? selected : fields.tank.value}
       : section === "delay" ? Number(fields.seconds.value) : {
         role: fields.role.value, delegates: new FormData(form).getAll("delegate"),
         fallback: fields.fallback.checked, tank: fields.tank.checked, delay: fields.delay.checked
       };
-    confirmReview(sim.reviewLive(actor, section, input));
+    confirmReview(sim.reviewLive(actor, section, input, quick));
   };
   function confirmReview(review) {
     if (review.error) return error(review.error);
@@ -1407,6 +1446,7 @@ function action(id) {
       return $("#plain-text").select();
     case "ucs": return mockUcsSettings();
     case "live": return liveControls(value);
+    case "quick": return liveControls(value, sim.live?.actor, true);
     case "distribution":
       modal.close();
       compact = false;
@@ -1472,6 +1512,8 @@ panel.onchange = ({target}) => {
   if (target.dataset.plain) return;
   if (target.dataset.status) sim.setStatus(target.dataset.status, target.value);
   if (target.id === "route") route = target.value;
+  if (target.id === "operator") sim.selectOperator(target.value);
+  if (target.id === "quick-target" && sim.live) sim.live.selectedTarget = target.value;
   if (target.id === "ucs-enabled") {
     sim.setUcsChannel(sim.ucsMode, sim.ucsName, target.checked);
     sim.log("Hidden UCS · " + sim.ucsStatus + ". No plans sent.");

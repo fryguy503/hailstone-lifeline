@@ -128,6 +128,25 @@ test("live tank and delay preserve approved buttons, current countdown and saved
     assert(b.act("leaveLive",b.view().token))
     assert(not b.view().active and b.state.snapshot().tank=="Thorne" and b.state.snapshot().mode=="Stopped")
 end)
+test("quick swaps require the reviewed living target at the time of confirmation",function()
+    local a,b=pair()
+    local token=a.view().token
+    local delta={field="target",value="Vera",fromTarget=true,announce=true}
+    assert(not a.act("previewLive",token,delta))
+    local target="Vera"
+    function a.currentTarget() return target end
+    delta.reviewed=assert(a.act("previewLive",token,delta))
+    target="Brom"
+    assert(not a.act("adjust",token,delta) and a.view().message:find("Target changed"))
+    target,a.notHere="Vera","Vera"
+    assert(not a.act("adjust",token,delta))
+    assert(#a.frames==0 and #a.lines==0 and a.view().target=="Thorne")
+    a.notHere=nil
+    assert(a.act("adjust",token,delta))
+    assert(#a.frames==1 and #a.lines==1 and a.lines[1]==delta.reviewed)
+    a.flush(b)
+    assert(b.view().target=="Vera" and #b.lines==0 and #a.casts+#b.casts==0)
+end)
 test("only opted-in recipients participate; observers help without changing their own chain",function()
     local a,b,o=client("Liora"),client("Mira"),client("Dara")
     a.share(b,o)

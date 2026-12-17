@@ -848,7 +848,19 @@ test("the full script separates visible calls from raid control through zoning",
     a.step(500)
     b.step(15500)
     assert(now(b).canTank and now(b).failoverReason=="No contact")
-    assert(b.ui.sync("adjust",now(b).token,{field="target",value="Mira"}))
+    local swap={field="target",value="Mira",fromTarget=true}
+    b.player.target_id,b.targetName=42,"Mira"
+    assert(b.ui.sync("previewLive",now(b).token,swap)=="/rsay Tank swap  Thorne to Mira")
+    -- No intervening half-second pulse. The click must re-read the actual PC.
+    b.targetName="Thorne"
+    assert(not b.ui.sync("adjust",now(b).token,swap))
+    b.targetName,b.targetType="Mira","NPC"
+    assert(not b.ui.sync("adjust",now(b).token,swap))
+    b.targetType,b.observed="PC",7
+    assert(not b.ui.sync("adjust",now(b).token,swap))
+    b.observed=nil
+    assert(#b.frames==1 and #b.commands==0 and now(b).target=="Thorne")
+    assert(b.ui.sync("adjust",now(b).token,swap))
     a.player.zone_id,a.player.in_zone=7,true
     a.step(15500)
     assert(a.frames[3]:match("^L1 %x+ H "))

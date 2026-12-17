@@ -101,6 +101,53 @@ test("visible change notices follow only raid or the existing joined call channe
   }
 });
 
+test("compact controls follow the current operator’s rights and reject stale targets", () => {
+  const { chain, advance } = rehearsal();
+  const hidden = {tank: false, delay: false, target: ""};
+  assert.deepEqual(chain.quickActions, hidden);
+  chain.distribute("Hidden UCS");
+  assert.deepEqual(chain.quickActions, {tank: true, delay: true, target: ""});
+  chain.live.selectedTarget = "Kael";
+  const swap = () => chain.reviewLive("Liora", "tank", {slot: "target", name: "Kael"}, true);
+  const pending = swap();
+  chain.live.selectedTarget = "Velora";
+  assert.match(chain.applyLive(pending, true), /Target changed/);
+  chain.live.selectedTarget = "Kael";
+  chain.setHealth("Kael", "Confirmed dead");
+  assert.equal(chain.quickActions.target, "");
+  assert.match(chain.applyLive(pending, true), /Target changed/);
+  chain.setHealth("Kael", "Alive");
+  assert.ok(chain.respond("Aldren", chain.revision, "Accepted"));
+  chain.selectOperator("Aldren");
+  assert.deepEqual(chain.quickActions, hidden);
+  assert.match(chain.applyLive(pending, true), /Operator changed/);
+  chain.selectOperator("Liora");
+  assert.equal(chain.quickActions.target, "");
+  chain.live.selectedTarget = "Kael";
+  const policy = changes => chain.applyLive(chain.reviewLive("Liora", "permissions", {...chain.live.rules, ...changes}));
+  assert.equal(policy({tank: false, fallback: true}), "");
+  assert.match(chain.applyLive(pending, true), /Stale/);
+  assert.ok(swap().error);
+  assert.deepEqual(chain.quickActions, {tank: false, delay: true, target: ""});
+  assert.equal(policy({tank: true, delay: false}), "");
+  chain.selectOperator("Aldren");
+  chain.setHealth("Liora", "Zoning");
+  advance(14999);
+  assert.deepEqual(chain.quickActions, hidden);
+  advance(1);
+  assert.deepEqual(chain.quickActions, {tank: true, delay: false, target: ""});
+  chain.live.selectedTarget = "Kael";
+  const rescue = chain.reviewLive("Aldren", "tank", {slot: "target", name: "Kael"}, true);
+  chain.setHealth("Liora", "Alive");
+  assert.match(chain.applyLive(rescue, true), /Fallback/);
+  assert.deepEqual(chain.quickActions, hidden);
+  assert.equal(chain.target, "Thorne");
+  assert.ok(chain.events.every(e => !e.text.startsWith("/rsay") && !e.text.includes("/cast")));
+  assert.ok(chain.configure({...chain.plan, style: "relay"}, chain.order));
+  chain.distribute("Hidden UCS");
+  assert.deepEqual(chain.quickActions, {tank: true, delay: false, target: ""});
+});
+
 test("live rights require a session, reviewed delegates or confirmed coordinator death", () => {
   const { chain } = rehearsal();
   chain.distribute("Raid");

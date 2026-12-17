@@ -327,6 +327,12 @@ return function(engine,host,state)
         local _,allowed=role(s,me,reason)
         if not allowed then return fail("You do not have permission for this change.") end
         local value=t.value
+        -- The compact view shows a periodically refreshed target. Check it again
+        -- at the press, before sending either the quiet update or its announcement.
+        if t.fromTarget and ((t.field~="target" and t.field~="second") or not name(value)
+            or not host.currentTarget or not same(host.currentTarget(),value)) then
+            return fail("Target changed. Review the swap again.")
+        end
         if t.field=="delay" then
             value=tonumber(value)
             if not value or not (value>=0.5 and value<=60) or math.abs(ms(value)/1000-value)>0.000001 then

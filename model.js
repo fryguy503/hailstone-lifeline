@@ -535,6 +535,7 @@ class Lifeline {
     this.health.set("Liora", "Alive");
     this.live = {
       id: ++this.sessionNumber, coordinator: "Liora", seq: 0, history: [], current, lostAt: null,
+      actor: "Liora", selectedTarget: "",
       applied: new Map([["Liora", current]]),
       rules: {role: Lifeline.liveRoles[0], delegates: [], fallback: false, tank: true, delay: true}
     };
@@ -604,11 +605,40 @@ class Lifeline {
     return "Only the coordinator" + (rules.role === "Named delegates" ? " and named delegates" : "") + " can send changes.";
   }
 
-  reviewLive(actor, kind, input) {
+  get replacementTanks() {
+    const current = this.live?.current;
+    return Lifeline.tanks.filter(name => this.health.get(name) === "Alive" &&
+      name !== current?.target && name !== current?.second);
+  }
+
+  // The offline HUD simulates one operator and their current in-game selection.
+  selectOperator(actor) {
+    if (!this.live || !this.raidNames.includes(actor)) return false;
+    if (this.live.actor !== actor) this.live.selectedTarget = "";
+    this.live.actor = actor;
+    return true;
+  }
+
+  get quickActions() {
+    const actor = this.live?.actor;
+    const tank = !this.liveDenied(actor, "tank");
+    const delay = !this.liveDenied(actor, "delay");
+    const target = tank && this.replacementTanks.includes(this.live.selectedTarget) ? this.live.selectedTarget : "";
+    return {tank, delay, target};
+  }
+
+  reviewLive(actor, kind, input, quick = false) {
     const denied = this.liveDenied(actor, kind);
     if (denied) return {error: denied};
     const {id, seq, current} = this.live;
     const review = {id, seq, actor, kind, fallback: this.fallbackReason};
+    if (quick) {
+      if (actor !== this.live.actor || !["tank", "delay"].includes(kind))
+        return {error: "Operator changed. Review again."};
+      if (kind === "tank" && (!input?.name || input.name !== this.quickActions.target))
+        return {error: "Target changed. Select a living raid tank and review again."};
+      review.quick = true;
+    }
     const route = this.plan.channel === "Raid" ? "/rsay"
       : this.joined && !this.reservedRoom(this.plan.channelName) ? "@" + this.plan.channelName : "";
     if (kind === "end") {
@@ -649,7 +679,7 @@ class Lifeline {
   applyLive(review, announce = false) {
     if (!this.live || !review || this.live.id !== review.id || this.live.seq !== review.seq)
       return "Stale review. Review the latest change first.";
-    const fresh = this.reviewLive(review.actor, review.kind, review.value);
+    const fresh = this.reviewLive(review.actor, review.kind, review.value, review.quick);
     if (fresh.error) return fresh.error;
     if (JSON.stringify(fresh) !== JSON.stringify(review)) return "Review changed. Check the settings again.";
     const {kind, value, actor, summary} = fresh;
@@ -665,6 +695,7 @@ class Lifeline {
       if (kind === "tank") next[value.slot] = value.name;
       else next.delta = Math.round(value * 1000) - Math.round(this.gap(this.order[0], null) * 1000);
       session.current = next;
+      if (kind === "tank" && session.selectedTarget === value.name) session.selectedTarget = "";
       for (const name of session.applied.keys()) if (this.liveOnline(name)) session.applied.set(name, next);
     }
     session.seq++;

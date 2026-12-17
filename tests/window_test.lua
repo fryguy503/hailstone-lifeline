@@ -30,6 +30,7 @@ local inputs={["##target"]="Thorne",["##order"]="Liora, Aldren",["##backup"]="Br
 local ui = {
     Col=enum(), Cond=enum(), StyleVar=enum(), WindowFlags=enum(), ButtonFlags=enum(),
     GetIO=function() return {uiScale=1,width=1280,height=720} end,
+    GetWindowPos=zero, GetWindowSize=function() return 378,244 end,
     Begin=ok, BeginChild=ok, BeginCombo=function() return false end,
     GetCursorScreenPos=zero, CalcTextSize=zero, GetContentRegionAvail=function() return 360,280 end,
     Checkbox=function(_,v) return v,false end, IsItemHovered=function() return false end,
@@ -363,6 +364,97 @@ host.ucsMode,host.ucsAudience,host.ucsEnabled="Auto raid","LLRaid12345678",true
 local original=state.snapshot()
 draw("Chain")
 draw("Compact")
+local button=ui.Button
+local size,position,getSize,getPosition=ui.SetNextWindowSize,ui.SetNextWindowPos,ui.GetWindowSize,ui.GetWindowPos
+ui.Cond={Always=1,FirstUseEver=2}
+local width,height,x,y=434,310,702,410
+function ui.SetNextWindowSize(w,h,cond) if cond==ui.Cond.Always then width,height=w,h end end
+function ui.SetNextWindowPos(left,top,cond) if cond==ui.Cond.Always then x,y=left,top end end
+function ui.GetWindowSize() return width,height end
+function ui.GetWindowPos() return x,y end
+local drawn={}
+function ui.Button(label,...)
+    drawn[label]=true
+    return button(label,...)
+end
+local function footer(swap,delay)
+    drawn={}
+    draw()
+    assert(state.snapshot().compact and (drawn["Swap to target"]==true)==swap and (drawn.Delay==true)==delay)
+    assert(drawn["Cast heal"] or drawn["Cast late"] or drawn["Call next"])
+end
+local beforeCasts,beforeCalls=casts,calls
+live.canTank,live.canDelay=false,false
+footer(false,false)
+live.canTank=true
+footer(true,false)
+assert(width==434 and height>310 and x==702 and y+height==720)
+for _,target in ipairs({"","Thorne","Vera","Orin","Aldren","Unknown"}) do
+    state.current=target
+    draw("Swap to target")
+    footer(true,false)
+end
+state.current="Mira"
+live.canTank,live.canDelay=false,true
+footer(false,true)
+draw("Delay")
+draw()
+assert(width==434 and height>400 and y+height==720)
+live.canDelay=false
+footer(false,false)
+assert(width==434 and height==310 and x==702 and y==410)
+live.canTank,live.canDelay=true,true
+footer(true,true)
+draw("Swap to target")
+draw("Confirm swap") -- alternating plans require an explicit slot
+assert(#requests==0)
+choose("quickTank","Second tank")
+state.current="Brom"
+contents={}
+footer(true,true)
+assert(shown("Target changed") and not drawn["Confirm swap"])
+state.current="Mira"
+draw("Swap to target")
+choose("quickTank","Second tank")
+draw("Confirm swap")
+assert(#requests==1 and latest("adjust").field=="second" and latest("adjust").value=="Mira")
+assert(latest("adjust").fromTarget and latest("adjust").announce and latest("adjust").reviewed=="/rsay Reviewed second")
+live.second=""
+draw("Swap to target")
+draw("Cancel")
+draw("Swap to target")
+live.token="new-token"
+footer(true,true)
+draw("Swap to target")
+joining=true
+footer(false,false)
+joining=false
+draw("Swap to target")
+draw("Announce to Raid")
+draw("Confirm swap")
+assert(#requests==2 and latest("adjust").field=="target" and not latest("adjust").announce)
+draw("Delay")
+draw("Apply delay") -- unchanged
+inputs={["##liveSeconds"]="2.4"}
+draw("Apply delay") -- one staggered gap falls below 0.5
+assert(#requests==2)
+inputs={["##liveSeconds"]="3"}
+draw("+0.1 s")
+inputs={}
+draw("Announce to Raid")
+draw("+0.1 s")
+draw("Apply delay")
+assert(#requests==3 and latest("adjust").field=="delay" and latest("adjust").value==3.2)
+assert(not latest("adjust").announce and not latest("adjust").fromTarget)
+draw("Delay")
+draw("-0.1 s")
+draw("Full")
+draw("Compact")
+footer(true,true)
+assert(#requests==3 and casts==beforeCasts and calls==beforeCalls)
+live.token,live.second,requests,ui.Button="session1","Vera",{},button
+ui.SetNextWindowSize,ui.SetNextWindowPos,ui.GetWindowSize,ui.GetWindowPos=size,position,getSize,getPosition
+print("Compact live actions respect each permission, stale targets, alternating tanks, delay limits and confirmations")
 draw("Live")
 assert(not state.snapshot().compact and #requests==0)
 contents={}

@@ -60,6 +60,12 @@ return function(mq, client, engine)
     local function matchingPC(id)
         return id and id > 0 and mq.TLO.Target.ID() == id and mq.TLO.Target.Type() == "PC"
     end
+    local function targetName(p)
+        return p and matchingPC(p.target_id) and mq.TLO.Target.CleanName() or ""
+    end
+    function host.currentTarget()
+        return targetName(host.present())
+    end
 
     function host.cast(spell, aim, tank)
         local p = host.present()
@@ -275,7 +281,7 @@ return function(mq, client, engine)
             if gem.Beneficial() then gems[#gems+1] = gem.Name() end
         end
         e.roster, e.gems = roster, gems
-        e.current = matchingPC(p.target_id) and mq.TLO.Target.CleanName() or ""
+        e.current = targetName(p)
         e.zone = p.zone_id
     end
 
