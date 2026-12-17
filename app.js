@@ -551,7 +551,7 @@ function mockUcsSettings() {
     <div class="fields">${sim.people.map(p => `<label class="check">
       <input type="checkbox" name="subscriber" value="${p.name}" ${sim.mockUcs.has(p.name) ? "checked" : ""}>
       ${p.name}${p.status === "Offline" ? " · offline" : ""}</label>`).join("")}</div></div>
-    <p>Saving clears hidden offers and stops hidden rotations. Save only keeps UCS off. No messages leave this rehearsal.</p>`,
+    <p>Normal UCS permissions apply in game. Saving clears hidden offers and stops hidden rotations. Save only keeps UCS off. No messages leave this rehearsal.</p>`,
     "Save & join");
   const form = $("dialog form");
   const {mode, leader, room, automatic, joined} = form.elements;
@@ -562,19 +562,18 @@ function mockUcsSettings() {
   const raid = () => leader.value === "No raid" ? "" : leader.value;
   const selectedMode = () => mode.value === "Named" && !automatic.checked ? "Joined only" : mode.value;
   function update() {
-    const named = mode.value === "Named", auto = mode.value === "Auto raid";
+    const named = mode.value === "Named";
     const listen = selectedMode() === "Joined only";
     const invalid = named && !Lifeline.validRoom(room.value);
-    $("#raid-room").hidden = !auto;
+    $("#raid-room").hidden = named;
     $("#named-room").hidden = !named;
     $("#joined-room").hidden = !listen;
-    const preview = auto ? Lifeline.raidRoom(raid()) : named ? room.value : Lifeline.ucsDefault;
+    const preview = named ? room.value : Lifeline.raidRoom(raid());
     $(".ucs-summary b").textContent = invalid ? "Choose a channel name" : preview || "Waiting for a raid leader";
-    $(".ucs-summary p").textContent = invalid ? "Use 1–24 letters or digits, starting with a letter. Choose Default for HSAddons."
-      : auto ? (preview ? "Only raid members’ messages are accepted. Other listeners can still read them." : "No fallback to a public channel.")
+    $(".ucs-summary p").textContent = invalid ? "Use 1–24 letters or digits, starting with a letter."
+      : !named ? (preview ? "Only raid members’ messages are accepted. Other listeners can still read them." : "Waiting for a raid. No messages will be sent.")
       : listen ? "Joined only. Manage membership yourself in UCS, including passwords or invitations."
-      : named ? "Listeners can read all data. A generated name does not control access."
-      : "Server default. Everyone listening can read shared data, including players outside the raid.";
+      : "Listeners can read all data. A generated name does not control access.";
     save.textContent = listen ? "Save & listen" : "Save & join";
     off.disabled = save.disabled = invalid;
   }

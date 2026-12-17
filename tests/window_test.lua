@@ -269,7 +269,7 @@ draw("Hidden UCS")
 assert(not host.ucsEnabled and calls==5 and casts==1)
 print("Modern Hidden UCS opt-in, hotkeys, presets, independent call route and opt-out passed")
 
-host.ucsCustom,host.ucsMode,host.ucsDefault,host.ucsRoom=true,"Auto raid","HSAddons","hsaddons"
+host.ucsCustom,host.ucsMode=true,"Auto raid"
 host.ucsAudience,host.ucsScope="LLRaid12345678","initial"
 function host.setAudience(mode,name,enabled)
     host.ucsMode,host.ucsAudience,host.ucsEnabled=mode,name,enabled
@@ -296,9 +296,9 @@ local choices={}
 function ui.BeginCombo(id) return id=="##distribution" or id=="##channel" end
 function ui.Selectable(value) choices[value]=true return false end
 draw("Distribute")
-assert(choices["/3 "..first] and not choices["/1 HSAddons"] and not choices["/2 Healers2"])
+assert(choices["/3 "..first] and choices["/1 HSAddons"] and not choices["/2 Healers2"])
 draw("Setup")
 draw("3   Timing & calls")
-assert(choices["@"..first] and not choices["@Healers2"] and not choices["@HSAddons"])
+assert(choices["@"..first] and not choices["@Healers2"] and choices["@HSAddons"])
 assert(calls==5 and casts==1 and #frames==2)
 print("Modern channel selection, draft generation, manual membership and hidden route filtering passed")

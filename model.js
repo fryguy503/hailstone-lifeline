@@ -18,11 +18,9 @@ class Lifeline {
   };
   static channels = ["Raid", "Group", "Joined channel", "Silent"];
   static ucs = "Hidden UCS";
-  static ucsDefault = "HSAddons";
-  static ucsModes = ["Auto raid", "Named", "Default"];
+  static ucsModes = ["Auto raid", "Named"];
   static validRoom(name) {
-    return typeof name === "string" && /^[A-Za-z][A-Za-z0-9]{0,23}$/.test(name)
-      && name.toLowerCase() !== Lifeline.ucsDefault.toLowerCase();
+    return typeof name === "string" && /^[A-Za-z][A-Za-z0-9]{0,23}$/.test(name);
   }
   static roomTag(text) {
     let hash = 5381;
@@ -66,7 +64,7 @@ class Lifeline {
     this.order = this.people.filter(p => p.role === "Tank").map(p => p.name);
     this.plan = { style: "cch", spell: "Complete Heal", target: "Thorne", channel: "Raid", interval: 3 };
     this.revision = 1;
-    // The offline raid starts on a server that permits custom UCS channels.
+    // The offline raid rehearses ordinary UCS membership without connecting to a server.
     this.ucsMode = "Auto raid";
     this.ucsEnabled = true;
     this.raidLeader = "Liora";
@@ -380,8 +378,7 @@ class Lifeline {
   }
 
   get ucsAudience() {
-    if (this.ucsMode === "Auto raid") return Lifeline.raidRoom(this.raidLeader);
-    return this.ucsMode === "Default" ? Lifeline.ucsDefault : this.ucsName;
+    return this.ucsMode === "Auto raid" ? Lifeline.raidRoom(this.raidLeader) : this.ucsName;
   }
 
   get ucsStatus() {
@@ -396,7 +393,7 @@ class Lifeline {
   }
 
   reservedRoom(name) {
-    return !!name && [this.ucsAudience, Lifeline.ucsDefault].some(room => room.toLowerCase() === name.toLowerCase());
+    return !!name && this.ucsAudience.toLowerCase() === name.toLowerCase();
   }
 
   setRaidLeader(leader) {
@@ -410,7 +407,7 @@ class Lifeline {
   setUcsChannel(mode, name, enabled = true, leader = this.raidLeader) {
     const custom = mode === "Named" || mode === "Joined only";
     if ((leader !== "" && !this.member(leader)) || typeof enabled !== "boolean" ||
-        (custom ? !Lifeline.validRoom(name) : !["Auto raid", "Default"].includes(mode)))
+        (custom ? !Lifeline.validRoom(name) : mode !== "Auto raid"))
       return false;
     this.raidLeader = leader;
     this.ucsMode = mode;

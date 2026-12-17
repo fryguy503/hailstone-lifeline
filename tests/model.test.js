@@ -575,7 +575,7 @@ test("Auto raid follows the leader quietly and never falls back outside a raid",
   assert.equal(chain.active, "Liora");
 });
 
-test("Named rooms, joined membership and the server default require an explicit choice", () => {
+test("Named rooms and joined membership use ordinary UCS channels", () => {
   const {chain} = rehearsal();
   const generated = chain.generateRoom();
   assert.match(generated, /^LL[0-9a-f]{8}$/);
@@ -584,7 +584,9 @@ test("Named rooms, joined membership and the server default require an explicit 
   assert.ok(chain.setUcsChannel("Named", generated, false));
   assert.equal(chain.ucsStatus, "off");
   assert.equal(chain.ucsAudience, generated);
-  for (const room of ["", "hsaddons", "1raid", "Team:secret", "a".repeat(25), "Raid 1"]) {
+  assert.deepEqual(Lifeline.ucsModes, ["Auto raid", "Named"]);
+  assert.equal(chain.reservedRoom("HSAddons"), false);
+  for (const room of ["", "1raid", "Team:secret", "a".repeat(25), "Raid 1"]) {
     assert.equal(chain.setUcsChannel("Named", room), false);
     assert.equal(chain.ucsAudience, generated);
   }
@@ -597,8 +599,13 @@ test("Named rooms, joined membership and the server default require an explicit 
   chain.setRaidLeader("");
   assert.equal(chain.ucsAudience, "Team7");
   assert.equal(chain.syncStatus("Aldren"), "Pending");
-  assert.ok(chain.setUcsChannel("Default"));
+  assert.equal(chain.setUcsChannel("Default"), false);
+  assert.equal(chain.ucsAudience, "Team7");
+  assert.ok(chain.setUcsChannel("Named", "HSAddons"));
+  assert.equal(chain.ucsMode, "Named");
   assert.equal(chain.ucsAudience, "HSAddons");
+  assert.equal(chain.reservedRoom("hsaddons"), true);
+  assert.equal(chain.reservedRoom("Team7"), false);
   assert.ok(chain.mockJoined.has("team7"));
   assert.ok(chain.ucsReady("Liora"));
   assert.equal(chain.syncStatus("Aldren"), "Not sent");

@@ -92,7 +92,7 @@ return function(mq, client, engine)
         return true
     end
 
-    -- Each player opts in. A received plan must never enroll them in the shared UCS channel.
+    -- Membership follows this character's local choice. A received plan never selects a room.
     local topic,listener,currentListener="lifeline"
     local generation=0
     local function ucsSupported()
@@ -119,24 +119,23 @@ return function(mq, client, engine)
         return false
     end
     local function selectChannel(mode,name)
-        if not host.ucsCustom then return mode=="Default" end
+        if not host.ucsCustom or not engine.validRoom(name) then return false end
         local ok,selected=pcall(client.ucs_channel,name,mode=="Joined only")
         return ok and selected==true
     end
     local function useChannel(mode,name,revision)
         generation=revision
         host.ucsMode=mode
-        host.ucsAudience=mode=="Auto raid" and (host.ucsLeader and "LLRaid"..engine.tag(host.ucsLeader) or "")
-            or mode=="Default" and host.ucsDefault or name
+        host.ucsAudience=mode=="Auto raid" and (host.ucsLeader and "LLRaid"..engine.tag(host.ucsLeader) or "") or name
         -- Only the local action token depends on this choice. Keep membership out of shared plans.
         host.ucsScope=engine.tag(table.concat({profileId,mode,host.ucsAudience:lower(),generation},"|"))
     end
     local function reserved(room)
-        return room and (room:lower()==host.ucsRoom or room:lower()==(host.ucsAudience or ""):lower())
+        return room and room:lower()==(host.ucsAudience or ""):lower()
     end
     local function saveChannel(enabled,mode,name,revision)
         return pcall(mq.pickle,ucsFile,{character=host.me,world=world,enabled=enabled,mode=mode,
-            name=mode=="Default" and host.ucsDefault or mode=="Auto raid" and "" or name,generation=revision})
+            name=mode=="Auto raid" and "" or name,generation=revision})
     end
     function host.ucsStatus()
         if not ucsSupported() then return "unsupported" end
@@ -146,7 +145,6 @@ return function(mq, client, engine)
         if status=="disabled" then return status end
         if not host.ucsEnabled then return "off" end
         if host.ucsMode=="Auto raid" and not host.ucsLeader then return "no raid" end
-        if status=="restricted" then return status end
         return currentListener and status or "unavailable"
     end
     local function subscribe(enabled)
@@ -168,16 +166,14 @@ return function(mq, client, engine)
             subscribe(false)
         end
         if host.ucsIssue or host.ucsAudience=="" then return end
-        if host.ucsMode~="Default" and host.ucsAudience:lower()==host.ucsRoom then host.ucsIssue="changed"
-        elseif not selectChannel(host.ucsMode,host.ucsMode=="Default" and "" or host.ucsAudience) then
-            host.ucsIssue=host.ucsCustom and "unavailable" or "update"
+        if not selectChannel(host.ucsMode,host.ucsAudience) then
+            host.ucsIssue="unavailable"
         elseif host.ucsEnabled then subscribe(true) end
     end
     function host.setAudience(mode,name,enabled)
-        if not host.present() or not sameWorld() or not ucsSupported() then return false end
-        if mode=="Default" or (mode=="Auto raid" and host.ucsCustom) then name=""
-        elseif not host.ucsCustom or (mode~="Named" and mode~="Joined only")
-            or not engine.validRoom(name) or name:lower()==host.ucsRoom then return false end
+        if not host.present() or not sameWorld() or not ucsSupported() or not host.ucsCustom then return false end
+        if mode=="Auto raid" then name=""
+        elseif (mode~="Named" and mode~="Joined only") or not engine.validRoom(name) then return false end
         if not saveChannel(enabled,mode,name,generation+1) then return false end
         useChannel(mode,name,generation+1)
         host.ucsIssue,host.ucsEnabled=nil,enabled
@@ -186,7 +182,7 @@ return function(mq, client, engine)
     end
     function host.setUcs(enabled)
         if not host.present() or not sameWorld() or (enabled and
-            (host.ucsIssue or host.ucsStatus()=="disabled" or host.ucsStatus()=="restricted")) then return false end
+            (host.ucsIssue or host.ucsStatus()=="disabled")) then return false end
         if enabled==(host.ucsEnabled==true) then return true end
         local waiting=host.ucsMode=="Auto raid" and not host.ucsLeader
         if not waiting and not subscribe(enabled) then return false end
@@ -258,7 +254,6 @@ return function(mq, client, engine)
         if leader~=host.ucsLeader then
             host.ucsLeader=leader
             if host.ucsMode=="Auto raid" then
-                if host.ucsIssue=="changed" then host.ucsIssue=nil end
                 useChannel("Auto raid","",generation)
                 bindAudience()
                 host.ucsChanged()
@@ -293,29 +288,22 @@ return function(mq, client, engine)
             elseif payload:sub(1,4)=="SY1 " then sync.receive(sender,engine.hidden,payload) end
         end
         if ucsSupported() then
-            local configured=client.server_rule and client.server_rule("addon_ucs","channel")
-            host.ucsDefault=engine.validRoom(configured) and configured or "HSAddons"
-            host.ucsRoom=host.ucsDefault:lower()
-            useChannel(host.ucsCustom and "Auto raid" or "Default","",0)
+            useChannel("Auto raid","",0)
             local ok,data=pcall(dofile,ucsFile)
             if ok and type(data)=="table" and data.character==host.me and data.world==world then
-                -- 0.5.0 saved only the opt-in. A missing custom API must never turn a named choice into Default.
+                -- 0.5.0 recorded only an opt-in. Preserve any more specific recorded audience.
+                -- Always select an explicit name, even for compatibility with older scripts.
                 local legacy=data.mode==nil and data.name==nil and data.generation==nil
-                local mode=legacy and "Default" or data.mode
+                local mode,name=data.mode,data.name
+                if legacy or mode=="Default" then
+                    mode="Named"
+                    if name==nil or name=="" then name="HSAddons" end
+                end
                 local rev=legacy and 0 or math.tointeger(data.generation)
                 if not rev or rev<0 or rev>2147483647 then host.ucsIssue="invalid"
-                elseif mode=="Default" then
-                    useChannel(mode,"",rev)
-                    if not legacy and (not engine.validRoom(data.name) or data.name:lower()~=host.ucsRoom) then
-                        host.ucsIssue="changed"
-                    end
-                elseif mode=="Auto raid" and data.name=="" then
-                    useChannel(mode,"",rev)
-                    if not host.ucsCustom then host.ucsIssue="update" end
-                elseif (mode=="Named" or mode=="Joined only") and engine.validRoom(data.name) then
-                    useChannel(mode,data.name,rev)
-                    if data.name:lower()==host.ucsRoom then host.ucsIssue="changed"
-                    elseif not host.ucsCustom then host.ucsIssue="update" end
+                elseif mode=="Auto raid" and name=="" then useChannel(mode,"",rev)
+                elseif (mode=="Named" or mode=="Joined only") and engine.validRoom(name) then
+                    useChannel(mode,name,rev)
                 else host.ucsIssue="invalid" end
                 host.ucsEnabled=data.enabled==true
             elseif not ok and type(data)=="string" and data:match("^cannot open ") then
@@ -323,6 +311,7 @@ return function(mq, client, engine)
             else
                 host.ucsIssue="invalid"
             end
+            if not host.ucsCustom then host.ucsIssue="update" end
             bindAudience()
         end
         local function register(kind,prefix)

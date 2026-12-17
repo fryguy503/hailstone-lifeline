@@ -248,7 +248,7 @@ return function(u)
             if (chain or (v~="Tell next" and v~="Hidden UCS")) and (not isRelay(edit) or v~="Silent") then choices[#choices+1]=v end
         end
         local joined=false
-        for _,row in ipairs(u.rooms(api,s.ucsRoom,s.ucsAudience)) do
+        for _,row in ipairs(u.rooms(api,s.ucsAudience)) do
             choices[#choices+1]=row.name
             if row.name:lower()==edit.channel:lower() then joined=true end
         end

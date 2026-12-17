@@ -515,6 +515,7 @@ async function run(browser) {
   await page.locator("#ucs-enabled").check();
   await click("Hidden UCS settings");
   await checkWidths("Auto raid settings");
+  assert.deepEqual(await page.locator('select[name="mode"] option').allTextContents(), ["Auto raid", "Named"]);
   await choose("Raid leader", "No raid");
   await click("Save & join");
   assert.match(await text(".sync-channel"), /Waiting for a raid leader/);
@@ -525,7 +526,7 @@ async function run(browser) {
   const room = page.getByLabel("Channel name", {exact: true});
   const generated = await room.inputValue();
   assert.match(generated, /^LL[0-9a-f]{8}$/);
-  await room.fill("HSAddons");
+  await room.fill("1Raid");
   assert.ok(await button("Save & join").isDisabled());
   await room.fill(generated);
   await page.getByLabel("Auto join & leave quietly").uncheck();
@@ -538,9 +539,10 @@ async function run(browser) {
   await click("Save & listen");
   assert.match(await text(".sync-channel"), /8 listening/);
   await click("Hidden UCS settings");
-  await choose("Mode", "Default");
+  await page.getByLabel("Auto join & leave quietly").check();
+  await room.fill("HSAddons");
   await click("Save only");
-  assert.match(await text(".sync-channel"), /HSAddons/);
+  assert.match(await text(".sync-channel"), /Named .*HSAddons/);
   assert.ok(await button("Distribute hotkeys").isDisabled());
   await click("Hidden UCS settings");
   await choose("Mode", "Auto raid");

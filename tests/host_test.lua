@@ -39,7 +39,7 @@ local function clientFixture(name)
         f.leader=1
         function client.ucs_channel(name,joinedOnly)
             assert(not f.listener and type(joinedOnly)=="boolean")
-            assert((name=="" and not joinedOnly) or engine.validRoom(name))
+            assert(engine.validRoom(name))
             if f.rejectChannel then return false,"unavailable" end
             f.selected,f.joinedOnly=name,joinedOnly
             return true
@@ -47,10 +47,6 @@ local function clientFixture(name)
     end
     function client.player() return p end
     function client.server() return {world=f.world,host=f.login} end
-    function client.server_rule(section,key)
-        assert(section=="addon_ucs" and key=="channel")
-        return f.ucsRoom
-    end
     function client.spell(id)
         assert(id==123)
         return {cast_time=9999,recovery_time=2400,recast_time=3000}
@@ -315,10 +311,10 @@ end)
 local function hiddenTeam()
     local lead,peer=clientFixture("Aldren"),clientFixture()
     for _,f in ipairs({lead,peer}) do
-        f.addUcs("ready")
+        f.addCustom()
         f.start()
-        assert(not f.listener and f.ui.snapshot().ucs=="off")
-        assert(f.ui.sync("ucs",true) and f.listener and f.ui.snapshot().ucs=="ready")
+        assert(f.ui.sync("ucsAudience","Named",{name="HSAddons",enabled=true}))
+        assert(f.listener and f.ui.snapshot().ucs=="ready")
     end
     local c=engine.defaults("Aldren")
     c.target,c.order,c.channel,c.follow="Thorne","Aldren, Liora","Hidden UCS",true
@@ -327,13 +323,16 @@ local function hiddenTeam()
     return lead,peer,c
 end
 
-test("UCS opt-in is local to a character and server, survives reload and does not enroll on upgrade",function()
+test("UCS settings follow the character and profile, and single-channel hosts cannot silently join",function()
     local f=clientFixture()
     f.start()
     assert(f.ui.snapshot().ucs=="unsupported" and not f.ui.sync("ucs",true))
     f.addUcs("idle")
     f.start()
-    assert(f.ui.snapshot().ucs=="off" and not f.ui.snapshot().ucsEnabled and not f.listener)
+    assert(f.ui.snapshot().ucs=="update" and not f.ui.sync("ucs",true) and not f.listener)
+    f.addCustom()
+    f.start()
+    assert(f.ui.sync("ucsAudience","Named",{name="NightTeam",enabled=false}) and not f.listener)
     f.noEvents=true
     assert(not f.ui.sync("ucs",true) and not f.listener)
     f.noEvents,f.writeError=false,true
@@ -346,17 +345,17 @@ test("UCS opt-in is local to a character and server, survives reload and does no
     f.ucs="ready"
     f.world="Elsewhere"
     f.start()
-    assert(not f.listener and f.ui.snapshot().ucs=="off")
+    assert(f.selected~="NightTeam" and f.ui.snapshot().ucsMode=="Auto raid")
     f.world,f.login="Test","another.example"
     f.start()
-    assert(not f.listener and f.ui.snapshot().ucs=="off")
+    assert(f.selected~="NightTeam" and f.ui.snapshot().ucsMode=="Auto raid")
     f.login=nil
     f.world,f.player.name="Test","Mira"
     f.start()
-    assert(not f.listener)
+    assert(f.selected~="NightTeam" and f.ui.snapshot().ucsMode=="Auto raid")
     f.player.name="Liora"
     f.start()
-    assert(f.listener and f.ui.snapshot().ucs=="ready")
+    assert(f.listener and f.ui.snapshot().ucs=="ready" and f.selected=="NightTeam")
     assert(f.ui.sync("ucs",false) and not f.listener)
     f.start()
     assert(not f.listener and not f.ui.snapshot().ucsEnabled and #f.commands==0 and #f.frames==0)
@@ -444,20 +443,19 @@ test("auto raid offers, reviews and acknowledgments cannot cross audiences",func
     peer.listener("Aldren",lead.frames[2],"lifeline")
     local second=assert(peer.ui.sync("view").offer)
     assert(not peer.ui.sync("accept",offer.ticket,true))
-    assert(chooseUcs(peer,"Default",""))
+    assert(chooseUcs(peer,"Auto raid",""))
     assert(not peer.ui.sync("view").offer and not peer.ui.sync("decline",second.ticket))
-    assert(peer.selected=="" and peer.ui.snapshot().ucsMode=="Default" and #peer.commands==0)
+    assert(peer.selected:match("^LLRaid") and peer.ui.snapshot().ucsMode=="Auto raid" and #peer.commands==0)
 end)
 
 test("generated and joined-only choices are explicit, scoped and never become visible chat",function()
     local f=clientFixture()
     f.addCustom()
-    f.ucsRoom="ServerTeam"
     f.start()
     local before=f.selected
     local name=f.ui.sync("generate")
     assert(name:match("^LL%x+$") and name~=f.ui.sync("generate") and f.selected==before)
-    for _,invalid in ipairs({"","2team","/say","A B","Serverteam","Alpha:pass","A_B",string.rep("x",25)}) do
+    for _,invalid in ipairs({"","2team","/say","A B","Alpha:pass","A_B",string.rep("x",25)}) do
         assert(not chooseUcs(f,"Named",invalid) and f.selected==before)
     end
     assert(chooseUcs(f,"Named",name,false) and not f.listener and f.selected==name)
@@ -471,7 +469,7 @@ test("generated and joined-only choices are explicit, scoped and never become vi
     c.target,c.order,c.channel="Thorne","Liora, Aldren","Hidden UCS"
     assert(f.ui.act("save",c))
     local id=f.ui.sync("view").id
-    for _,status in ipairs({"not joined","restricted"}) do
+    for _,status in ipairs({"not joined","disabled"}) do
         f.ucs=status
         f.command("heal",f.ui.snapshot().token)
         assert(not f.ui.sync("send","Hidden UCS",id) and #f.commands==0 and #f.frames==0)
@@ -479,7 +477,7 @@ test("generated and joined-only choices are explicit, scoped and never become vi
     f.ucs="ready"
     f.start()
     assert(f.selected=="OurTeam" and f.joinedOnly and f.listener)
-    for _,room in ipairs({"ourTEAM","ServerTeam"}) do
+    for _,room in ipairs({"ourTEAM","OurTeam"}) do
         assert(not f.ui.sync("send","/2 "..room,id))
         c.channel="@"..room
         assert(f.ui.act("save",c))
@@ -493,19 +491,25 @@ test("generated and joined-only choices are explicit, scoped and never become vi
     assert(f.ui.snapshot().ucsAudience=="OurTeam" and not f.ui.sync("send","Hidden UCS",f.ui.sync("view").id))
 end)
 
-test("old shared opt-ins stay on Default and malformed choices cannot subscribe",function()
+test("older opt-ins migrate to explicit names and old opt-outs never subscribe",function()
     local f=clientFixture()
-    f.addUcs("ready")
-    f.start()
-    assert(f.ui.sync("ucs",true))
-    f.data.mode,f.data.name,f.data.generation=nil,nil,nil
     f.addCustom()
     f.start()
-    assert(f.listener and f.selected=="" and f.ui.snapshot().ucsMode=="Default")
-    assert(chooseUcs(f,"Default",""))
-    f.ucsRoom="RoomTwo"
+    assert(not chooseUcs(f,"Default",""))
+    assert(chooseUcs(f,"Named","HSAddons"))
+    f.data.mode,f.data.name,f.data.generation=nil,nil,nil
     f.start()
-    assert(not f.listener and f.ui.snapshot().ucs=="changed" and not f.ui.sync("ucs",true))
+    assert(f.listener and f.selected=="HSAddons" and f.ui.snapshot().ucsMode=="Named")
+    f.data.enabled=false
+    f.start()
+    assert(not f.listener and not f.ui.snapshot().ucsEnabled)
+    f.data.mode,f.data.name,f.data.generation="Default","HSAddons",2
+    f.start()
+    assert(not f.listener and f.selected=="HSAddons" and f.ui.snapshot().ucsMode=="Named")
+    assert(f.ui.sync("ucs",true) and f.data.mode=="Named" and f.data.name=="HSAddons")
+    f.data.mode,f.data.name="Default","OriginalTeam"
+    f.start()
+    assert(f.listener and f.selected=="OriginalTeam" and f.ui.snapshot().ucsMode=="Named")
     assert(chooseUcs(f,"Named","OurRaid"))
     f.data.name="Invalid:credentials"
     f.start()
@@ -515,7 +519,7 @@ end)
 
 test("hidden hotkeys, addressed replies, handoffs and skips require separate local presses",function()
     local lead,peer=hiddenTeam()
-    assert(lead.ui.snapshot().ucsRoom=="hsaddons")
+    assert(lead.ui.snapshot().ucsAudience=="HSAddons")
     assert(not lead.ui.sync("send","/3 HSAddons",lead.ui.sync("view").id))
     local function response() return lead.ui.sync("view").rows[2].status end
     assert(lead.ui.sync("send","Hidden UCS",lead.ui.sync("view").id) and #lead.frames==0)

@@ -10,12 +10,10 @@ return function(u)
     local hidden="Hidden UCS"
     local reason={
         unsupported="Update Hailstone for Hidden UCS, or use Tells.",
-        disabled="This server has disabled Hidden UCS. Choose another route.",
+        disabled="Check chat and channel command permissions, or choose another route.",
         ["no raid"]="Waiting for a raid leader. Use Named for a separate team.",
         ["not joined"]="Joined only. Join this channel yourself in UCS first.",
-        restricted="This server restricts custom channels. Review Default or choose a different route.",
-        changed="The server channel changed. Review your choice and save again.",
-        update="Update Hailstone to restore this custom channel.",
+        update="Update Hailstone for per-add-on UCS channels.",
         invalid="Check your local settings. Review the channel and save again.",
         off="Check Hidden UCS above on each player's client. The channel is shared.",
         offline="Waiting for the UCS connection. Use Tells if it stays offline.",
@@ -30,8 +28,8 @@ return function(u)
     end
     local function ucsSwitch(p,s)
         at(523)
-        if not s.ucs or s.ucs=="unsupported" then text(dim,"UCS  /  Update client")
-        elseif s.ucs=="disabled" and not s.ucsEnabled then text(dim,"UCS  /  Disabled by server")
+        if not s.ucs or s.ucs=="unsupported" or s.ucs=="update" then text(dim,"UCS  /  Update client")
+        elseif s.ucs=="disabled" and not s.ucsEnabled then text(dim,"UCS  /  Check permissions")
         else
             local enabled=ui.Checkbox("Hidden UCS",s.ucsEnabled)
             if enabled~=s.ucsEnabled then
@@ -49,7 +47,7 @@ return function(u)
         return s.ucsMode=="Auto raid" and "Waiting for a raid leader" or "No channel"
     end
     local function resetChannel(s)
-        draftMode=s.ucsMode=="Joined only" and "Named" or s.ucsMode or "Default"
+        draftMode=s.ucsMode=="Joined only" and "Named" or s.ucsMode or "Auto raid"
         draftName=draftMode=="Named" and s.ucsAudience or ""
         automatic=s.ucsMode~="Joined only"
     end
@@ -58,23 +56,18 @@ return function(u)
         text(blue,"CHOOSE WHO RECEIVES LIFELINE DATA")
         ui.TextWrapped("All channel members can read shared data. These settings apply only to your character on this server.")
         ui.Separator()
-        if not s.ucs or s.ucs=="unsupported" then text(gold,ucsHelp(s)) return end
+        if not s.ucsCustom or not s.ucs or s.ucs=="unsupported" then text(gold,ucsHelp(s)) return end
         text(dim,"Mode")
         at(120)
-        draftMode=combo("ucsMode",draftMode,s.ucsCustom and {"Auto raid","Named","Default"} or {"Default"},192)
-        if s.ucsCustom then
-            ui.SameLine()
-            if button("Generate raid channel",215,"blue",s.preview) then
-                draftName,draftMode,automatic=p.sync("generate"),"Named",true
-            end
-        else text(gold,"Update Hailstone for Auto raid and named channels.") end
+        draftMode=combo("ucsMode",draftMode,{"Auto raid","Named"},192)
+        ui.SameLine()
+        if button("Generate raid channel",215,"blue",s.preview) then
+            draftName,draftMode,automatic=p.sync("generate"),"Named",true
+        end
         local invalid=false
         if draftMode=="Auto raid" then
             ui.TextWrapped("Quietly join your raid's channel and leave when the raid ends. The name follows the raid leader. A leader change resets hidden turns and offers.")
             text(pale,s.ucsLeader and "Raid leader   "..s.ucsLeader or "Join a raid to connect. No shared channel fallback.")
-        elseif draftMode=="Default" then
-            ui.TextWrapped("Quietly join and leave the server's shared add-on channel. Listeners outside your raid may also be present.")
-            text(pale,"Server channel   "..(s.ucsDefault or "HSAddons"))
         else
             ui.TextWrapped("All healers choose Named and enter the same channel. Tell them the name yourself. Never enter a password here.")
             text(dim,"Channel")
@@ -85,13 +78,12 @@ return function(u)
             if not automatic then
                 ui.TextWrapped("Joined only. Join the channel in UCS yourself first. Membership stays under your control.")
             end
-            invalid=not s.ucsCustom or #draftName>24 or not draftName:match("^[A-Za-z][A-Za-z0-9]*$") or
-                draftName:lower()==s.ucsRoom
-            if invalid then text(gold,"Use 1-24 letters or digits starting with a letter. Avoid the server default.") end
+            invalid=#draftName>24 or not draftName:match("^[A-Za-z][A-Za-z0-9]*$")
+            if invalid then text(gold,"Use 1-24 letters or digits starting with a letter.") end
         end
         ui.Separator()
         local mode=draftMode=="Named" and not automatic and "Joined only" or draftMode
-        local blocked=invalid or s.preview or (mode~="Default" and not s.ucsCustom)
+        local blocked=invalid or s.preview
         local function save(enabled)
             if p.sync("ucsAudience",mode,{name=draftName,enabled=enabled}) then draftMode=nil end
         end
@@ -108,7 +100,7 @@ return function(u)
         local options={"Tells","Raid","Group",hidden}
         if api.chat then
             for _,item in ipairs(api.chat.Filters(1) or {}) do
-                if item.id>=12 and item.id<=21 and item.name:lower()~=s.ucsRoom
+                if item.id>=12 and item.id<=21
                     and item.name:lower()~=(s.ucsAudience or ""):lower() and item.name:match("^[a-zA-Z0-9_%-]+$") then
                     options[#options+1]=("/%d %s"):format(item.id-11,item.name)
                 end

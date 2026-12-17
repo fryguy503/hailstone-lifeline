@@ -10,7 +10,7 @@ Lifeline coordinates healing in Hailstone’s **Modern** UI. The add-on accepts 
 
 Use the add-on manager so Hailstone chooses the right script folder for your version. The server must allow player scripts, Lifeline’s capabilities and the individual commands. Lifeline has a Modern UI window only. The Gamepad pack has no Lifeline window.
 
-**New in 0.5.1** — [Hidden UCS](#hidden-ucs) can quietly join a separate channel for each raid. Your team needs a Hailstone build with per-add-on channels and a server that permits them. Installing Lifeline alone cannot add this support. Regular chat sharing is still available.
+**New in 0.5.1** — [Hidden UCS](#hidden-ucs) can quietly join a separate channel for each raid. Your team needs a Hailstone build with per-add-on channels and working UCS. Installing Lifeline alone cannot add this support. Regular chat sharing is still available.
 
 ## Set up a heal
 
@@ -83,16 +83,9 @@ The chat format `[LL SY1]` carries validated plan fields, a revision and a check
 
 ### Hidden UCS
 
-Hidden UCS uses the server’s Universal Chat Service to reach players on separate computers, including players in other zones on the same server. For **Auto raid**, **Named** and **Joined only**, every participant needs Lifeline 0.5.1 or later and a Hailstone build with per-add-on channels. Clients with the original UCS API support the shared **Default** channel.
+Hidden UCS uses ordinary Universal Chat Service channels to reach players on separate computers, including players in other zones on the same server. Each player needs Lifeline 0.5.1 or later and a Hailstone build with per-add-on UCS channels.
 
-**Server owners** — Enable the service in `client_files/hailstone.cfg`. Set `allow_custom = on` for separate raid or team channels. `channel` sets the shared Default channel. Keep player scripts, Lifeline, its capabilities and UCS chat permission enabled.
-
-```ini
-[addon_ucs]
-enabled = on
-allow_custom = on
-channel = HSAddons
-```
+**Server owners** — No additional configuration is needed. The server must provide working UCS channels. Normal permissions for player scripts, add-ons, chat, events and channel commands apply.
 
 **Players**
 
@@ -108,7 +101,8 @@ channel = HSAddons
 | **Auto raid** | Each client derives the same channel name from the raid leader. Lifeline listens only to current raid members. A leadership change moves the team to the new leader’s channel. Leaving the raid ends the subscription. Without a leader, Lifeline waits. No invite or character names go to visible chat. |
 | **Named** | Enter the same name on each client. Use 1–24 English letters or digits starting with a letter. **Generate raid channel** suggests a fresh name for your team. Share it yourself and choose **Save & join**. **Auto join & leave quietly** starts checked. |
 | **Joined only** | Choose **Named**, uncheck **Auto join & leave quietly**, and choose **Save & listen**. Manually join the UCS channel first. Hailstone leaves membership under your control. |
-| **Default** | Use the shared channel configured by the server. Other teams and add-ons may also be listening. |
+
+**Upgrading** — Existing opt-outs stay off. Previous shared-channel selections appear under **Named** as `HSAddons` or the specific name recorded in your settings. Other add-ons and teams may listen there. Use **Auto raid** to switch to your raid’s channel. If your Hailstone build lacks per-add-on channel selection, update it before using Hidden UCS.
 
 **Save only** stores the selection with Hidden UCS off. Clear the **Hidden UCS** checkbox at any time to stop listening. Settings apply per character and server profile. Receiving plans never changes membership. Automatic membership uses a normal UCS slot. Hailstone manages it while needed and may keep a channel that the player or another add-on still uses.
 
@@ -116,9 +110,9 @@ When changing channels or raid leaders, check the new audience before sharing ag
 
 **Privacy** — Hidden means omitted from normal Hailstone chat. Even a generated name or a leader-based name can be guessed. The server and anyone listening can read the roster, spells, targets and replies. A hotkey offer appears only for listed players who trust the sender. A shared preset can reach any trusted listener. Use tells to send to a single person. For restricted access, have the server enforce password or invitation rules and choose **Joined only**. If your UCS server supports password-protected channels, the manual command is `/join TeamName:password` with both values replaced. Enter only the channel name in Lifeline. Never put a password in a preset or chat message.
 
-**Custom channel status** — **Not joined** means you still need to join manually. **Restricted** means the server disallows this choice. **No raid** means no leader is available. If a channel or API changes, review the selection and save again. Lifeline never silently switches a custom choice to the shared channel.
+**Channel status** — **Not joined** means you still need to join manually. **No raid** means no leader is available. If a channel or API changes, review the selection and save again. Lifeline never switches to another audience on a failed join.
 
-**If it fails** — Check the status in Sync. Update an unsupported client, ask the server owner about **disabled**, free a UCS channel slot for **full**, or wait for a connection if **joining** or **offline**. Turn Hidden UCS off and on after a failed join. To stop using it, choose a different call channel and clear the checkbox. A failed send never redirects to visible chat. If a hidden call channel is unavailable, Lifeline blocks the press before targeting. If the cast was already requested and the call fails, notify the next healer yourself. Missing calls may require a manual timer adjustment.
+**If it fails** — Check the status in Sync. Update an unsupported client, check chat and channel command permissions for **disabled**, free a UCS channel slot for **full**, or wait for a connection if **joining** or **offline**. Turn Hidden UCS off and on after a failed join. To stop using it, choose a different call channel and clear the checkbox. A failed send never redirects to visible chat. If a hidden call channel is unavailable, Lifeline blocks the press before targeting. If the cast was already requested and the call fails, notify the next healer yourself. Missing calls may require a manual timer adjustment.
 
 ### Optional filter for ordinary chat sharing
 

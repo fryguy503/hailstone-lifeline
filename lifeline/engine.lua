@@ -257,10 +257,10 @@ function M.new(host, saved)
     function e.snapshot()
         e.tick()
         local lookup=host.lookup and host.lookup(e.config.channel)
-        if not e.visible then return {visible=false,lookup=lookup,ucsRoom=host.ucsRoom,ucsAudience=host.ucsAudience} end
+        if not e.visible then return {visible=false,lookup=lookup,ucsAudience=host.ucsAudience} end
         local s = {visible=true, me=e.me, preview=e.preview, styles=M.styles, channels=M.channels,
             ucs=host.ucsStatus and host.ucsStatus() or "unsupported", ucsEnabled=host.ucsEnabled==true,
-            ucsRoom=host.ucsRoom, ucsMode=host.ucsMode, ucsAudience=host.ucsAudience, ucsDefault=host.ucsDefault,
+            ucsMode=host.ucsMode, ucsAudience=host.ucsAudience,
             ucsCustom=host.ucsCustom, ucsLeader=host.ucsLeader, ucsScope=host.ucsScope, ucsIssue=host.ucsIssue,
             config=e.config, revision=e.revision, message=e.message, events=e.events, configured=p ~= nil,
             mode=e.mode, left=e.left, status=e.status, covering=e.covering, roster=e.roster or {},
