@@ -8,9 +8,7 @@ Update all Lifeline players together for **Hidden UCS** with visible calls. See 
 - Edit six manual call templates in **Setup → Team & spell → Macro formats**. Preview a slot, restore defaults and share the formats with the plan or preset.
 - The assigned backup can press **Cover & Heal** in a timed chain to verify the tank, accept the request, cast their own heal and hand off. **Accept cover** still allows a separate cast.
 
-## 0.8.0
-
-Update the Lifeline players together, including the backup. See the [player FAQ](FAQ.md) and [visual guide (PDF)](https://github.com/fryguy503/hailstone-lifeline/releases/download/v0.8.0/Lifeline-0.8.0-Visual-Guide.pdf).
+### Also included in 0.8.1 for players upgrading from 0.7.0
 
 - **Internal → Hidden UCS** carries ready checks, replies, timing, coverage and status. Choose **Visible calls → Raid**, **Group** or a joined channel for readable announcements without turn codes. Choose **Off** for UCS only. Existing plans retain their previous routes. Save and distribute an updated plan to switch.
 - **Test comms** checks each Lifeline client against every other client in its lane, including the assigned backup. Each teammate presses **Send test**. The opener sees which listener missed a UCS signal or visible call. Testing is optional and separate from readiness.

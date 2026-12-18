@@ -1,15 +1,15 @@
 hailstone-addon 1
 name lifeline
 kind script
-version 0.7.0
+version 0.8.1
 min_client 0.7.3-beta
 author Fryguy
-description Manual heal chains with ready checks, Start & Cast, confirmed backup coverage and shared status for Modern.
+description Heal chains with Hidden UCS coordination, visible calls, editable manual macros and one-click backup healing for Modern.
 caps read,commands,target,actions,chat,events,ui
 required_tlos Me,Spawn,Target
 suggested_tlos Plugin,SentinelNotify
 wants sentinel 1.0.4
-notes https://github.com/fryguy503/hailstone-lifeline/releases/tag/v0.7.0
-package any 72686 3cb055426523e3a3db4aaf3ba393d972b8e8f3bfac3c3b5d1d0a85565cff8636 https://github.com/fryguy503/hailstone-lifeline/releases/download/v0.7.0/lifeline-0.7.0.zip
+notes https://github.com/fryguy503/hailstone-lifeline/releases/tag/v0.8.1
+package any 85413 5133bd1aa2ee6886a00fb2906b342780aa926de60eb19dd980bd3e50111edc83 https://github.com/fryguy503/hailstone-lifeline/releases/download/v0.8.1/lifeline-0.8.1.zip
 key 43d4d53f6cac849672f159213291639dcb7d3f4a1a3c77f5f0fbca40b22596dd
-signature fad0068e337783295be997493149c136799f2507d0138d7016cc01e457334bab54151f09f671b1a23c2e29886fcd2ddaf34767ff6839e25b5da3b2f1b8f15f0f
+signature e186e2349799a91d984807a0d3fc4279f803a16405af62d5d5be9137b8ad819c3f2abf5b5a48347d9485d5e2ea3c68d09d4fc48b64034f9a913934d01d8de901
