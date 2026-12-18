@@ -1,43 +1,65 @@
-# Lifeline 0.7.0 player FAQ
+# Lifeline 0.8.0 player FAQ
 
-[Download the visual guide (PDF)](https://github.com/fryguy503/hailstone-lifeline/releases/download/v0.7.0/Lifeline-0.7.0-Visual-Guide.pdf) · [Install or update Lifeline](README.md#install-lifeline)
+[Visual guide (PDF)](https://github.com/fryguy503/hailstone-lifeline/releases/download/v0.8.0/Lifeline-0.8.0-Visual-Guide.pdf) · [Install or update](README.md#install-lifeline)
+
+## Does the ready check use Hidden UCS?
+
+**Yes, when Internal is set to Hidden UCS.** Checks and replies stay in that room. Players see readable handoffs and requests for help on the visible channel. Manual healers get a visible ready prompt.
+
+Older plans keep their routes. To switch, change **Internal** under **Setup → Timing & calls**, save and redistribute. **Share via** alone only changes plan delivery.
 
 ## How do we set up two clerics and a druid?
 
-1. Update **all three** to Lifeline 0.7.0. In Modern, run `/lua run lifeline` in a zone. Type `/lifeline` to show the window.
-2. Choose **Setup → Take turns → Even spacing**. Put the clerics in order and the druid in **Backup**. Match the tank and timing. For a 12.5-second spell reuse, a 6.5-second gap gives each cleric 13 seconds.
-3. Under **Timing & calls**, everyone enables **Follow matching calls** and picks the same **Call channel**. Group works if all three are grouped. Raid, a joined channel and Hidden UCS also work.
-4. **Save plan** on each character or use **Sync → Distribute**. The druid can select a memorized **Nature’s Touch** under **My spell** before **Accept plan**.
+1. Update all three to Lifeline 0.8.0. In Modern, run `/lua run lifeline` in a zone.
+2. In **Sync → UCS channel**, choose **Auto raid** if raiding. Otherwise use **Named** with the same room on all three clients. Wait for **ready**.
+3. Under **Setup → Take turns → Even spacing**, list only the clerics in order and put the druid in **Backup**. A 6.5-second gap gives each cleric 13 seconds between turns. Check your spell timing.
+4. Choose **Internal → Hidden UCS**. Set **Visible calls** to **Group**, **Raid** or a separate joined room. For `/1`, check `/list` and select the room’s name. **Off** keeps UCS coordination without announcements.
+5. Save matching plans or [share one](README.md#share-hotkeys). The druid can select **Nature’s Touch** under **My spell** before **Accept plan**.
 
-## Who presses Start?
+## Can everyone hear each other?
 
-Only Cleric 1. **Start** opens a 60-second check and counts the opener as ready. Cleric 2 and the druid each press **Ready** or **Not ready**. Change your answer or press **Reset** to withdraw.
+Cleric 1 opens **Chain → Test comms**. Cleric 2 and the druid each press **Send test** within 30 seconds. Each player sends a UCS signal and, if enabled, one visible test line.
 
-Cleric 1 checks replies in **Full → Chain**. Use **Recheck** to ask again or **Start** after expiry. **Sync → Mark ready** only confirms hotkey setup.
+In **Full → Chain**, look for **3/3 clients verified** and **2/2** per listener on each tested channel. **Chat missing from Liora** on the druid’s row means the druid missed Liora’s visible call. [Troubleshoot delivery](README.md#test-comms-before-the-pull). Testing excludes manual players and never marks anyone ready.
 
-## Do I press Start chain and then Cast heal?
+## Who starts and casts?
 
-Yes, if you want a countdown first. Once everyone is ready, Cleric 1 chooses one path.
+Only Cleric 1 presses **Start**. Cleric 2 and the druid have 60 seconds to press **Ready** or **Not ready**. Change an answer or **Reset** to withdraw. **Sync → Mark ready** only confirms hotkey setup.
 
-| Goal | What to press |
+Once everyone is ready, Cleric 1 chooses one path.
+
+| Goal | Press |
 | --- | --- |
-| Cast now | **Start & Cast** requests the heal and calls Cleric 2 in one press. |
-| Count down first | **Start chain**, then **Cast heal** when ready. |
-| Use Calls only | **Start chain**, your normal spell key, then **Call next**. There’s no countdown. |
+| Cast now | **Start & Cast** |
+| Count down first | **Start chain**, then **Cast heal** |
+| Calls only | **Start chain**, your normal spell key, then **Call next** |
 
-Cleric 2’s countdown starts on the first timed handoff. Press **Cast heal** on your turn. The druid follows on **Standby** without a timer.
+Cleric 2’s timer starts on the first timed handoff. The druid stays on **Standby** without a timer.
+
+## Can a manual healer go first?
+
+Yes. Use Hidden UCS and a visible channel. Under **Team & spell**, select that healer in slot 1 and check **Flag selected**. Share their lines from **Assignments → Manual macros**.
+
+The first Lifeline healer runs the check. The manual player sends their Ready line, or the opener clicks **Confirm** after hearing directly from them. The opener cannot override **Not ready**.
+
+Choose **Start chain**. The manual healer casts separately. If Selina is next, the raid macro can use these two lines.
+
+```text
+/rs 11111 INC CH on %T 11111
+/rs 11111 Selina you're next!! 11111
+```
+
+The opener must see the planned tank’s name after `%T` expands. The same scheduled healer must send the second line on that channel within 15 seconds to pass the turn. [See one-line handoffs and ready macros](README.md#include-manual-healers).
 
 ## How does Cover work?
 
-If Cleric 2 is up, either cleric can press **Cover**. **Cleric 2 keeps the turn until the druid accepts.** The druid has 10 seconds to press **Accept cover** or **Decline**. After a decline, cancellation or timeout, ask again if needed.
+Either cleric can request **Cover** for the current healer. That healer keeps the turn until the druid presses **Accept cover**. A decline, cancellation or 10-second timeout leaves the turn unchanged.
 
-At **COVER NOW**, check the tank and press **Cast heal** or **Cast late**. In Calls only, heal separately and press **Call next**. Cleric 1 is next. The druid returns to **Standby**. **SOS** asks for extra heals without moving the turn.
+At **COVER NOW**, the druid checks the tank and presses **Cast heal** or **Cast late**. The usual successor goes next and the druid returns to **Standby**. **SOS** requests extra healing without moving the turn.
 
 ## What if a call goes missing?
 
-The sender can press **Resend call** without casting again. For **Local cover** or a missing check, compare active plans, **Follow matching calls** and the call channel. **Silent** and **Tell next** cannot reach everyone. Visible checks need tells for replies. Hidden UCS needs the same room showing **ready**. [More recovery steps](README.md#availability-and-missed-calls).
-
-Between pulls, the opener presses **Reset**, then **Start**. Teammates still following just reply. Anyone who paused, zoned or used `/lifeline stop` should reset locally first.
+The sender can use **Resend call** without casting again. Lifeline keeps internal traffic off public chat if UCS fails. [Check recovery steps](README.md#availability-and-missed-calls).
 
 ## Which chain style fits?
 

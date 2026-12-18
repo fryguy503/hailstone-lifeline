@@ -2,6 +2,7 @@ local mq = require("mq")
 local client = require("hailstone")
 local engine = require("engine")
 engine.presets = require("presets")
+engine.comms = require("comms")
 local link = require("sync")
 local notifications = require("alerts")
 local connect = require("host")
@@ -58,6 +59,7 @@ while true do
         end
         mq.doevents()
         sync.pulse()
+        state.pulseComms()
         state.tick()
     else
         sync.leave()

@@ -126,8 +126,12 @@ return function(u)
         local style=c.preset~="" and c.preset or c.style
         text(blue,style)
         at(195) text(pale,c.style=="Call relay" and "Calls only" or c.spell)
-        at(415) text(dim,"Calls   "..(visibleCalls[c.channel] or c.channel))
+        local calls=(c.internal and "Visible   " or "Calls   ")..(visibleCalls[c.channel] or c.channel)
+        at(415) text(dim,u.fit(calls,178))
+        if ui.IsItemHovered() then ui.SetTooltip(calls) end
         if c.preset~="" and c.style~="Call relay" then at(600) text(blue,("%gs cycle"):format(cycle)) end
+        if c.internal then text(blue,"Internal   /   Hidden UCS   /   Lifeline users connect to the same room.") end
+        if (c.manual or "")~="" then ui.TextWrapped("Manual macros   /   "..c.manual) end
         if style=="No downtime CCH" then
             text(dim,("Cast %gs    /    Recovery %gs    /    Recast %gs    /    Buffer %gs    /    Verify local timing"):
                 format(c.cast,c.recovery,c.recast,c.buffer))
@@ -140,7 +144,8 @@ return function(u)
     end
     local function distribute(p,s,v,api,scale)
         if not s.configured then text(dim,"Save a plan in Setup to distribute hotkeys.") return end
-        local options=routes(api,s)
+        local options=s.config.internal and {hidden} or routes(api,s)
+        if s.config.internal and route~=hidden then route,confirmation=hidden,nil end
         if listed(options,route)=="" then route=unavailable confirmation=nil end
         summary(s.config,v.cycle)
         if v.warning and s.config.preset~="No downtime CCH" then text(gold,v.warning) end
@@ -185,7 +190,7 @@ return function(u)
             elseif button(v.version and "Redistribute hotkeys" or "Distribute hotkeys",190,"main",v.recipients==0 or s.preview or blocked) then
                 confirmation=v.id
             end
-            ui.SameLine() text(v.updated and gold or dim,("%d recipients   /   %s"):format(v.recipients,v.id))
+            ui.SameLine() text(v.updated and gold or dim,(s.config.internal and "%d Lifeline users   /   %s" or "%d recipients   /   %s"):format(v.recipients,v.id))
             text((blocked or confirmation) and gold or dim,route==unavailable and "Channel changed. Choose a new route before sharing." or
                 route==hidden and ucsHelp(s) or route=="Tells" and
                 "Send the full plan privately to each listed healer. Replies come back by tell." or
@@ -198,7 +203,7 @@ return function(u)
             text(dim,s.liveActive and "Distributing again shares the saved plan. Review live changes first." or
                 "Distribute in a raid to coordinate live tanks and timing.")
         else
-            text(dim,"Share via sends the plan. Setup selects the call channel for each press.")
+            text(dim,"Share via sends the plan. Setup controls checks and visible announcements.")
         end
         text(dim,"Mark ready confirms hotkeys. The opener checks the chain separately with Start.")
     end
@@ -217,6 +222,7 @@ return function(u)
             ui.TextWrapped("Target     "..target..(c.second~="" and "   /   "..c.second or ""))
             if c.order~="" then ui.TextWrapped((chain and "Order     " or "Healers     ")..c.order) end
             if c.backup~="" then text(violet,"Backup     "..c.backup) end
+            if (c.manual or "")~="" then ui.TextWrapped("Manual macros     "..c.manual) end
             if chain and not relay then
                 if mode=="No downtime CCH" then
                     ui.TextWrapped(("Cast %gs    /    Recovery %gs    /    Recast %gs    /    Buffer %gs"):
@@ -228,7 +234,7 @@ return function(u)
                     text(dim,("%gs between turns"):format(c.interval)..lane)
                 end
             end
-            ui.TextWrapped("Call channel     "..c.channel)
+            ui.TextWrapped(c.internal and "Internal   Hidden UCS     /     Visible calls   "..c.channel or "Call channel     "..c.channel)
         end
         ui.EndChild()
     end
@@ -254,7 +260,8 @@ return function(u)
         if not preview then text(gold,"Open this preset in Setup and check the saved settings.") return end
         details(preview,scale)
         text(dim,"Includes the names above. Private notes, display settings and hotbuttons stay local.")
-        local options=routes(api,s)
+        local options=preview.config.internal and {hidden} or routes(api,s)
+        if preview.config.internal and presetRoute~=hidden then presetRoute,confirmation=hidden,nil end
         if listed(options,presetRoute)=="" then presetRoute,confirmation=unavailable,nil end
         text(dim,"Send via")
         at(98)
@@ -371,7 +378,10 @@ return function(u)
         if c.second~="" then text(pale,"Alternating    "..c.target.."   /   "..c.second) end
         if ui.BeginChild("OfferLines",0,(item.live and 118 or 167)*scale,true) then lines(item.drafts) end
         ui.EndChild()
-        if c.preset~="" and c.channel~="Silent" then
+        if c.internal then
+            text(green,"Follow matching calls   /   On for Hidden UCS")
+            if item.live then ui.SameLine() end
+        elseif c.preset~="" and c.channel~="Silent" then
             follow=ui.Checkbox("Follow matching calls",follow)
             if ui.IsItemHovered() then
                 ui.SetTooltip(c.channel=="Tell next" and "Wait for your own tell. Cover stays local."
@@ -387,7 +397,7 @@ return function(u)
             text(dim,c.channel=="Tell next" and "Accept replaces your plan. Only the next healer gets a tell. Cover stays local."
                 or "Accept replaces your plan. The opener checks everyone, including the backup, before starting.")
         else text(dim,"Accept replaces your plan and resets timing. Save buttons separately.") end
-        local blocked=(item.route==hidden or c.channel==hidden) and s.ucs~="ready"
+        local blocked=(item.route==hidden or c.channel==hidden or c.internal) and s.ucs~="ready"
         if button("Accept plan",143,"main",s.preview or blocked) and
             p.sync("accept",item.ticket,item.live and {follow=follow,live=followLive==true} or follow) then
             shift("My set")
@@ -472,7 +482,7 @@ return function(u)
         end
         if not tab then shift(s.configured and "Distribute" or "Inbox") end
         if v.offer and seen~=v.offer.ticket then
-            seen,follow,showPreset,followLive=v.offer.ticket,s.config.follow,false,v.offer.live==true
+            seen,follow,showPreset,followLive=v.offer.ticket,v.offer.config.internal or s.config.follow,false,v.offer.live==true
             shift("Inbox")
         elseif not v.offer then seen=nil end
         if v.presetOffer and seenPreset~=v.presetOffer.ticket then

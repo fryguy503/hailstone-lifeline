@@ -43,7 +43,7 @@ Get-ChildItem -LiteralPath (Join-Path $client 'shaders') -File -Filter '*.spv' |
     Copy-Item -Destination (Join-Path $stage 'shaders')
 foreach ($file in 'lifeline/ui/modern/lib/view.lua', 'lifeline/ui/modern/lib/social.lua', 'lifeline/ui/modern/lib/sharing.lua',
                   'lifeline/ui/modern/lib/setup.lua', 'lifeline/ui/modern/lib/live.lua', 'lifeline/library.lua', 'lifeline/control.lua',
-                  'lifeline/engine.lua', 'lifeline/presets.lua', 'lifeline/sync.lua', 'tests/fixture.lua') {
+                  'lifeline/engine.lua', 'lifeline/presets.lua', 'lifeline/comms.lua', 'lifeline/sync.lua', 'tests/fixture.lua') {
     Copy-Item -LiteralPath (Join-Path $root $file) -Destination $lib
 }
 

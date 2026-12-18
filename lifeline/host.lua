@@ -338,9 +338,13 @@ return function(mq, client, engine)
             if not host.ucsCustom then host.ucsIssue="update" end
             bindAudience()
         end
-        local function register(kind,prefix)
-            local function deliver(sender,channel,route,body)
+        local function register(kind,prefix,separator)
+            local function deliver(sender,channel,route,body,tail)
                 if not body or not host.present() then return end
+                if separator then
+                    if not tail then return end
+                    body=body..separator..tail
+                end
                 if kind=="" and body:sub(1,5)=="SY1] " then
                     sync.receive(sender,route,prefix..body)
                 else
@@ -348,28 +352,32 @@ return function(mq, client, engine)
                 end
             end
             for channel,id in pairs({Raid=5112,Group=1414,["Tell next"]=1416}) do
-                local pattern=client.eqstr(id,"#1#","",prefix.."#2#")
-                if pattern and pattern:find("#1#",1,true) and pattern:find(prefix.."#2#",1,true) then
-                    mq.event("Lifeline"..id..kind,pattern,function(_,sender,body)
-                        deliver(sender,channel,channel=="Tell next" and "Tells" or channel,body)
+                local part=prefix.."#2#"..(separator and separator.."#3#" or "")
+                local pattern=client.eqstr(id,"#1#","",part)
+                if pattern and pattern:find("#1#",1,true) and pattern:find(part,1,true) then
+                    mq.event("Lifeline"..id..kind,pattern,function(_,sender,body,tail)
+                        deliver(sender,channel,channel=="Tell next" and "Tells" or channel,body,tail)
                     end)
                 end
             end
-            local function joined(_,sender,label,body)
+            local function joined(_,sender,label,body,tail)
                 if not label then return end
                 local channel,index=label:match("^([a-zA-Z0-9_%-]+):(%d+)$")
                 if channel and not reserved(channel) and tonumber(index)>=1 and tonumber(index)<=10 then
-                    deliver(sender,"@"..channel,"/"..index.." "..channel,body)
+                    deliver(sender,"@"..channel,"/"..index.." "..channel,body,tail)
                 end
             end
-            local pattern=client.eqstr(6723,"#1#","#2#",prefix.."#3#")
-            local english="#1# tells #2#, '"..prefix.."#3#'"
-            if pattern and pattern:find("#1#",1,true) and pattern:find("#2#",1,true) and pattern:find(prefix.."#3#",1,true) then
+            local part=prefix.."#3#"..(separator and separator.."#4#" or "")
+            local pattern=client.eqstr(6723,"#1#","#2#",part)
+            local english="#1# tells #2#, '"..part.."'"
+            if pattern and pattern:find("#1#",1,true) and pattern:find("#2#",1,true) and pattern:find(part,1,true) then
                 mq.event("Lifeline6723"..kind,pattern,joined)
             end
             if pattern~=english then mq.event("LifelineJoined"..kind,english,joined) end
         end
         register("","[LL ")
+        register("incoming",""," INC CH on ")
+        register("successor",""," you're next!! ")
         for kind,prefix in pairs(engine.calls) do register(kind,prefix) end
     end
     return host

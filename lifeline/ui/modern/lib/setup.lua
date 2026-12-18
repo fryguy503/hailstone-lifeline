@@ -83,6 +83,7 @@ return function(u)
             edit=p.preset(edit,item[1])
         else
             edit.style,edit.preset,edit.gaps,edit.interval=item[1],"","",3
+            edit.internal,edit.manual=false,""
             if edit.channel=="Tell next" or edit.channel=="Hidden UCS" then edit.channel="Silent" end
         end
         notice=nil
@@ -116,6 +117,29 @@ return function(u)
         end
     end
 
+    local function withoutSelected()
+        local names,marked={},false
+        for who in (edit.manual or ""):gmatch("[^,%s]+") do
+            if who:lower()==selectedHealer:lower() then marked=true
+            else names[#names+1]=who end
+        end
+        return names,marked
+    end
+    local function manualHealers()
+        if not edit.internal and (edit.manual or "")=="" then return end
+        field("Manual names","manual",211)
+        if selectedHealer then
+            local names,marked=withoutSelected()
+            ui.SameLine()
+            local flag=ui.Checkbox("Flag selected",marked)
+            if ui.IsItemHovered() then ui.SetTooltip("Uses a manual macro   /   "..selectedHealer) end
+            if flag~=marked then
+                if flag then names[#names+1]=selectedHealer end
+                edit.manual=table.concat(names,", ")
+            end
+        end
+        hint("Flag healers without Lifeline. Each lane needs a Lifeline player. The backup also needs Lifeline.")
+    end
     local function roster(s,chain)
         field(chain and "Turn order" or "Share with","order",269)
         local names,order,inOrder={},{},{}
@@ -154,6 +178,8 @@ return function(u)
             ui.SameLine()
             if button("Remove",91) then
                 table.remove(order,index)
+                local keep=withoutSelected()
+                edit.manual=table.concat(keep,", ")
                 selectedHealer=nil
                 edit.order=table.concat(order,", ")
             elseif up or down then
@@ -164,6 +190,7 @@ return function(u)
         end
         field("Backup","backup",168,33)
         ui.SameLine() text(dim,"Optional, outside the order")
+        manualHealers()
     end
     local function team(s)
         local chain=isChain(edit)
@@ -191,13 +218,81 @@ return function(u)
         field("Other duties","other",357)
     end
 
-    local callHelp={
-        ["Raid"]="Everyone in your raid sees the /rsay call. Hidden UCS can carry sync data separately.",
-        ["Group"]="Your group sees the /gsay call. Hidden UCS can carry sync data separately.",
-        ["Hidden UCS"]="Enable Hidden UCS in Sync on each client. Matching plans receive handoffs without a chat line. The channel is shared.",
-        ["Tell next"]="Only the next healer gets a private tell. Cover stays local. Use a shared channel to notify a backup.",
-        ["Silent"]="No chat or SOS. Cover stays local. Use Called to advance other healers' turns."
-    }
+    local hidden="Hidden UCS"
+    local routes={hidden,"Use visible chat"}
+    local function usesUcs(c) return c.channel==hidden or c.internal end
+    local function visible(c) return c.channel==hidden and "Off" or c.channel end
+    local function channels(s,api,chain)
+        local choices={}
+        for _,v in ipairs(s.channels) do
+            if (chain or (v~="Tell next" and v~=hidden)) and (not isRelay(edit) or v~="Silent") then
+                choices[#choices+1]=v==hidden and "Off" or v
+            end
+        end
+        local joined={}
+        for _,row in ipairs(u.rooms(api,s.ucsAudience)) do
+            choices[#choices+1]=row.name
+            joined[row.name:lower()]=row.number
+        end
+        text(pale,chain and "Visible calls" or "Call channel")
+        at(120)
+        local choice=combo("channel",visible(edit),choices,211)
+        local wasHidden=edit.channel==hidden
+        edit.channel=choice=="Off" and hidden or choice
+        if edit.channel:sub(1,1)=="@" then
+            local number=joined[edit.channel:lower()]
+            if number then
+                ui.SameLine()
+                text(blue,"Here   /"..number)
+                if ui.IsItemHovered() then ui.SetTooltip(edit.channel.." uses /"..number.." on this client. Each player has their own number.") end
+            else text(gold,"Join "..edit.channel:sub(2).." and check /list before calling.") end
+        elseif not chain then
+            hint(choice=="Silent" and "Only you see the action. SOS is disabled." or "Your heal is announced on this channel.")
+        end
+        if not chain then return end
+        local manual=choice=="Silent" or choice=="Tell next"
+        if manual then
+            edit.internal=false
+            hint(choice=="Silent" and "No chat or SOS. Use Called to advance locally. Off keeps Hidden UCS active."
+                or "Only the next healer receives a tell. Arrange backup manually.")
+        else
+            text(pale,"Internal")
+            at(120)
+            if edit.channel==hidden then
+                edit.internal=false
+                if not wasHidden then edit.follow=true end
+                text(blue,hidden)
+            else
+                edit.internal=combo("internal",(wasHidden or edit.internal) and hidden or routes[2],routes,156)==hidden
+                if edit.internal then edit.follow=true end
+            end
+            if usesUcs(edit) then
+                ui.SameLine()
+                text(s.ucs=="ready" and green or gold,s.ucs or "unsupported")
+                if s.ucs~="ready" then
+                    text(gold,"Open Sync > UCS channel to connect before starting.")
+                else
+                    text(dim,"Shared room   /   "..(s.ucsAudience or ""))
+                end
+                hint(edit.internal and "Hidden UCS handles checks and timing. Visible calls keep other players informed."
+                    or "Checks and calls stay in the shared UCS room. No visible announcements.")
+            else
+                hint("Checks and handoffs use visible chat. Ready replies go by tell to the opener.")
+            end
+        end
+        if edit.internal then
+            text(green,"Follow matching calls   /   On for Hidden UCS")
+            if (edit.manual or "")~="" then hint("Manual healers also get a visible ready prompt. See Assignments for macros.") end
+        elseif choice~="Silent" then
+            edit.follow=ui.Checkbox("Follow matching calls",edit.follow)
+            if not edit.follow then hint("Start locally. Incoming handoffs and cover requests are ignored.")
+            elseif choice=="Tell next" then hint("The opener presses Start. Each healer waits for a tell.") end
+        end
+        if not manual and edit.follow then
+            hint(usesUcs(edit) and "The opener can use Test comms on Chain before pressing Start."
+                or "The opener presses Start. Everyone else answers within 60 seconds.")
+        end
+    end
     local function timing(p,s,api)
         local chain=isChain(edit)
         local timed=chain and not isRelay(edit)
@@ -243,33 +338,7 @@ return function(u)
         elseif chain then hint("Press Call next to hand off. Use your usual spell button to heal.")
         else hint("You decide when to press. Choose Silent for a heal without a chat message.") end
         ui.Separator()
-        local choices={}
-        for _,v in ipairs(s.channels) do
-            if (chain or (v~="Tell next" and v~="Hidden UCS")) and (not isRelay(edit) or v~="Silent") then choices[#choices+1]=v end
-        end
-        local joined=false
-        for _,row in ipairs(u.rooms(api,s.ucsAudience)) do
-            choices[#choices+1]=row.name
-            if row.name:lower()==edit.channel:lower() then joined=true end
-        end
-        text(pale,"Call channel")
-        at(120)
-        edit.channel=combo("channel",edit.channel,choices,238)
-        hint(not chain and edit.channel=="Silent" and "Only you see the action. SOS is disabled." or callHelp[edit.channel] or
-            (joined and "Lifeline follows the channel name if your local number changes." or "Join this channel before casting. Check your channel number with /list."))
-        if chain and edit.channel~="Silent" then
-            edit.follow=ui.Checkbox("Follow matching calls",edit.follow)
-            if not edit.follow then hint("Start your own display. Incoming handoffs and cover requests are ignored.")
-            elseif edit.channel=="Tell next" then hint("Only the opener presses Start. The other healers wait for their own tells.")
-            else
-                hint("The opener presses Start. Everyone else, including the backup, answers within 60 seconds. Change your reply with Not ready or withdraw with Reset.")
-                if timed then hint("Once all are ready, Start chain begins the countdown. Start & Cast requests the first heal immediately.") end
-            end
-        end
-        if edit.channel=="Hidden UCS" then
-            text(s.ucs=="ready" and green or gold,"Hidden UCS  /  "..(s.ucs or "unsupported").."  /  "..(s.ucsAudience or ""))
-            if s.ucs~="ready" then hint("Presses are blocked until ready. Check Sync or choose another channel.") end
-        else text(blue,"For a custom channel, use /join first, then pick its @name.") end
+        channels(s,api,chain)
     end
 
     local function saveAs(p,update)
@@ -303,20 +372,27 @@ return function(u)
                     role=follow and edit.channel~="Tell next" and "Answer the ready check. On Standby, accept or decline cover within 10 seconds. Wait for COVER NOW before taking the turn."
                         or "You are the backup. Arrange cover manually or follow calls on a shared channel."
                 end
+                local manual,opener={}
+                for who in (edit.manual or ""):gmatch("[^,%s]+") do manual[who:lower()]=true end
                 for i,name in ipairs(plan.order) do
+                    if not opener and not manual[name:lower()] then opener=i end
                     if name:lower()==s.me:lower() then
                         role=("Your turn is %d. Pass to %s."):format(i,plan.order[i%plan.count+1])
-                        if follow and edit.channel~="Tell next" then
+                        if manual[name:lower()] then
+                            role=role.." You are marked manual. Check Assignments for your macros."
+                        elseif follow and edit.channel~="Tell next" then
                             if i==1 then
                                 role=role.." Press Start to check readiness. "..(isRelay(edit) and "Use Start chain to open the relay."
                                     or "Start chain begins the countdown. Start & Cast requests the first heal now.")
+                            elseif i==opener then
+                                role=role.." You run the ready check. Start chain gives "..plan.order[1].." the first manual turn."
                             else role=role.." Answer the ready check and wait for a handoff." end
                         elseif i==1 then role=role.." Press Start to open."
                         elseif follow then role=role.." Wait for your tell." end
                     end
                 end
                 hint(role)
-                if edit.channel=="Hidden UCS" and s.ucs~="ready" then hint("Presses need Hidden UCS. Enable it in Sync or change channels.")
+                if usesUcs(edit) and s.ucs~="ready" then hint("Presses need Hidden UCS. Enable it in Sync or change channels.")
                 elseif edit.channel~="Silent" then hint("A press announces the handoff. Check that the spell lands.") end
             end
             if plan.warning then hint(plan.warning) end
@@ -424,8 +500,10 @@ return function(u)
         if not isRelay(c) then row("Spell",c.spell~="" and c.spell or "Choose a spell") end
         row("Target",aim)
         if c.preset=="Alternating tanks" then row("Second",c.second~="" and c.second or "Enter a tank") end
-        row("Calls",c.channel)
+        row(chain and "Visible" or "Calls",visible(c))
+        if chain then row("Internal",usesUcs(c) and hidden or (c.channel=="Tell next" or c.channel=="Silent") and "Local" or "Visible chat") end
         if chain then row("Backup",c.backup~="" and c.backup or "None") end
+        if chain and (c.manual or "")~="" then row("Manual",c.manual) end
         ui.Separator()
         if plan.error then
             text(gold,"Next step")
@@ -457,7 +535,7 @@ return function(u)
                 end
             end
             ui.EndChild()
-            if not isRelay(c) and c.preset~="Alternating tanks" then
+            if not isRelay(c) and c.preset~="Alternating tanks" and (c.manual or "")=="" then
                 hint("Times start at the first healer's turn.")
             end
         else

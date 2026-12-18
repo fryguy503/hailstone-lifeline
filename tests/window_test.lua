@@ -1,6 +1,7 @@
 -- Exercise the shipped Modern entry plus its controller through simulated UI activations.
 local engine = dofile("lifeline/engine.lua")
 engine.presets = dofile("lifeline/presets.lua")
+engine.comms = dofile("lifeline/comms.lua")
 local ms,casts,calls = 0,0,0
 local host = {me="Liora", now=function() return ms end, save=function() return true end,
     epoch=function() return 1700000000+ms//1000 end,
@@ -109,7 +110,12 @@ local function raid()
 end
 draw()
 draw("Next   /   Team & spell")
+-- Exercise the compatibility path explicitly before testing Hidden UCS below.
+function ui.BeginCombo(id) return id=="##internal" end
+function ui.Selectable(value) return value=="Use visible chat" end
 draw("Next   /   Timing & calls")
+draw()
+function ui.BeginCombo() return false end
 draw("Next   /   Review")
 inputs={["##saveName"]="Friday raid"}
 draw("Save preset")
@@ -347,7 +353,7 @@ function host.sendUcs(line) frames[#frames+1]=line return true end
 local selection
 function ui.BeginCombo(id) return id==selection end
 function ui.Selectable(label)
-    if label=="Hidden UCS" then selection=nil return true end
+    if label==(selection=="##channel" and "Off" or "Hidden UCS") then selection=nil return true end
     return false
 end
 function ui.EndCombo() end
@@ -717,6 +723,7 @@ assert(calls==5 and casts==1 and #frames==2 and state.snapshot().token==original
 print("Modern distribution uses quiet UCS by default and exposes independent live consent on each offer")
 
 local backup=engine.defaults("Liora")
+backup.internal=false
 backup.target,backup.order,backup.backup,backup.spell="Thorne","Aldren, Mira","Liora","Nature's Touch"
 assert(state.act("save",backup))
 draw("Chain")
@@ -778,6 +785,7 @@ assert(calls==5 and casts==2 and state.snapshot().covering)
 print("Modern standby, cover notification in both views and other tabs, one-turn cast, reset and local cover passed")
 
 local first=engine.defaults("Liora")
+first.internal=false
 first.target,first.order,first.backup="Thorne","Liora, Aldren","Brom"
 assert(state.act("save",first))
 local _,answer,begin,rotation,leave,sent=raid()
@@ -822,6 +830,107 @@ relay()
 ui.Button=savedButton
 assert(state.snapshot().mode=="Listening" and casts==3)
 print("Modern call relay still launches without a cast action")
+
+-- A manual first turn and a Lifeline check lead are separate roles. Drive
+-- both clients through the same view, passing only the selected test traffic.
+do
+    local hidden,public={},{}
+    local function player(who)
+        local h={me=who,now=host.now,present=host.present,canSend=host.canSend,epoch=host.epoch,
+            ucsEnabled=true,ucsStatus=host.ucsStatus,ucsAudience=host.ucsAudience,save=host.save,
+            ucsScope=host.ucsScope,sendUcs=function(line) hidden[#hidden+1]=line return true end,
+            send=function(line) public[#public+1]=line return true end,
+            cast=function() error("The check and comms test must never cast") end}
+        local e=engine.new(h,first)
+        e.preset,e.library=engine.presets.apply,library.action
+        e.sync=connect(engine,h,e,library).action
+        return e
+    end
+    local original=state
+    local lead=player("Liora")
+    state=lead
+    env.dofile("lifeline.lua")
+    draw("Setup")
+    draw("3   Timing & calls")
+    contents={}
+    choose("channel","@HSAddons")
+    assert(shown("Here   /1"))
+    choose("channel","Group")
+    choose("internal","Hidden UCS")
+    contents={}
+    draw()
+    assert(shown("Visible calls") and shown("Internal") and shown(host.ucsAudience))
+    draw("2   Team & spell")
+    inputs={["##order"]="Aldren, Liora, Mira",["##backup"]=""}
+    choose("move","Aldren")
+    inputs={}
+    draw("Flag selected")
+    draw("4   Review")
+    draw("Save plan")
+    local c=lead.config
+    assert(c.internal and c.channel=="Group" and c.follow and c.manual=="Aldren")
+    assert(lead.snapshot().opener=="Liora" and lead.snapshot().canTest)
+    contents={}
+    draw("Assignments")
+    assert(shown("/gsay LL 1 CH on Thorne - Liora next") and shown("/gsay LL 1 Ready on Thorne"))
+    assert(shown("/gsay 11111 INC CH on %T 11111") and shown("/gsay 11111 Liora you're next!! 11111"))
+    draw("Sync")
+    draw("Distribute")
+    choose("distribution","Hidden UCS")
+    assert(not labels["Tells"] and not labels.Group and not labels.Raid)
+    draw("Chain")
+    draw("Compact")
+    draw("Test comms")
+    assert(#public==1 and #hidden==1 and not state.snapshot().check)
+    local peer=player("Mira")
+    assert(peer.act("save",c))
+    peer.receive("Liora","Hidden UCS",hidden[1])
+    peer.receive("Liora","Group",public[1]:sub(7))
+    local id=lead.snapshot().comms.id
+    assert(peer.snapshot().comms.id==id and not peer.snapshot().comms.sent)
+    state=peer
+    assert(peer.snapshot().compact)
+    draw("Send test")
+    assert(#public==2 and #hidden==2 and peer.snapshot().comms.sent and not peer.snapshot().check)
+    lead.receive("Mira","Hidden UCS",hidden[2])
+    lead.receive("Mira","Group",public[2]:sub(7))
+    ms=ms+1600
+    peer.pulseComms()
+    assert(#hidden==3)
+    lead.receive("Mira","Hidden UCS",hidden[3])
+    state=lead
+    assert(lead.snapshot().comms.passed and lead.snapshot().comms.total==2)
+    draw("Full")
+    contents={}
+    draw()
+    assert(shown("Test passed") and shown("Hidden UCS") and shown("Visible") and shown("Manual"))
+    draw("Assignments")
+    draw("Review on Chain")
+    draw("Close test")
+    assert(not lead.snapshot().comms and not lead.snapshot().check)
+    draw("Start")
+    local check=lead.snapshot().check
+    assert(check.owner and check.replies.Aldren=="Manual" and check.count==1)
+    peer.receive("Liora","Hidden UCS",hidden[#hidden])
+    peer.act("reply",check.id,"Ready")
+    lead.receive("Mira","Hidden UCS",hidden[#hidden])
+    draw("Confirm##manualAldren")
+    assert(lead.snapshot().check.complete)
+    draw("Undo ready##manualAldren")
+    assert(not lead.snapshot().check.complete)
+    lead.receive("Aldren","Group","LL 1 Not ready on Thorne")
+    function ui.Button(label,...)
+        assert(label~="Start & Cast" and label~="Confirm##manualAldren")
+        return savedButton(label,...)
+    end
+    draw()
+    lead.receive("Aldren","Group","LL 1 Ready on Thorne")
+    draw("Start chain")
+    ui.Button=savedButton
+    assert(not lead.snapshot().check and not lead.snapshot().turn and lead.snapshot().active=="Aldren")
+    state=original
+end
+print("Modern split channels, test receipts and the manual first healer passed")
 
 local savedVisibility
 function host.saveWindow(visible) savedVisibility=visible return true end

@@ -18,6 +18,12 @@ local function encode(p)
         timed and ms(c.cast) or "0",timed and ms(c.recovery) or "0",
         timed and ms(c.recast) or "0",timed and ms(c.buffer) or "0"
     },"|")
+    -- A 16th field makes older clients reject split plans instead of sending
+    -- control traffic to the visible channel. Each player selects their own UCS room.
+    if c.internal then
+        s=s.."|UCS"
+        if c.manual and c.manual~="" then s=s.."|"..c.manual:gsub(", ",",") end
+    end
     return (s:gsub(" ","_"))
 end
 local function safe(s)
@@ -29,12 +35,13 @@ local function decode(engine,raw,me)
     for v in (raw.."|"):gmatch("([^|]*)|") do
         f[#f+1]=(#f==2 and v:sub(1,1)=="@") and v or v:gsub("_"," ")
     end
-    if #f~=15 then return end
+    if #f~=15 and not ((#f==16 or #f==17) and f[16]=="UCS") then return end
     for i=9,15 do
         if i~=10 and not f[i]:match("^%d%d?%d?%d?%d?%d?%d?$") then return end
     end
     local c={style=f[1],preset=f[2],channel=f[3],target=f[4],second=f[5],order=f[6],backup=f[7],
-        spell=f[8],interval=tonumber(f[9])/1000,gaps=f[10],lane=tonumber(f[11])}
+        spell=f[8],interval=tonumber(f[9])/1000,gaps=f[10],lane=tonumber(f[11]),
+        internal=#f>15,manual=f[17] or ""}
     if c.preset=="No downtime CCH" then
         c.cast,c.recovery,c.recast,c.buffer=f[12]/1000,f[13]/1000,f[14]/1000,f[15]/1000
     end
@@ -60,11 +67,14 @@ local function assignments(p)
     return names
 end
 local function assigned(p,me)
-    for _,who in ipairs(assignments(p)) do if eq(who,me) then return true end end
+    for _,who in ipairs(assignments(p)) do
+        if eq(who,me) then return true,p.manual and p.manual[who] end
+    end
 end
 local function row(p,who)
     local r={name=who,role="Direct",next="",target=p.aim=="tank" and p.c.target or p.aim}
     if not p.chain then return r end
+    r.manual=p.manual and p.manual[who]
     r.role="Cover"
     for i,member in ipairs(p.order) do
         if eq(who,member) then
@@ -115,8 +125,11 @@ return function(engine,host,state,library,createLive)
     local generated=0
     local message="Review settings and recipients before sharing."
     local function report(text) message=text return false end
-    local function checkRoute(route)
-        if route==hidden and not hiddenReady() then return report("Hidden UCS unavailable. Check Sync or choose another route.") end
+    local function checkRoute(route,c)
+        if c.internal and route~=hidden then
+            return report("This plan shares through Hidden UCS. Review the channel in Sync.")
+        end
+        if route==hidden and not hiddenReady() then return report("Hidden UCS unavailable. Check Sync and wait for ready.") end
         if not host.canSend(route) then return report("Join the selected group or raid first.") end
         return true
     end
@@ -139,7 +152,7 @@ return function(engine,host,state,library,createLive)
     -- A room switch invalidates an old review even if the same leader shares the same plan there.
     function sync.ucsChanged()
         if live then live.clear() end
-        local hiddenPlan=state.config.channel==hidden
+        local hiddenPlan=state.config.internal or state.config.channel==hidden
         if queue and (queue.route==hidden or (hiddenPlan and queue.kind=="P")) then queue=nil end
         for k,v in pairs(partial) do if v.route==hidden then partial[k]=nil end end
         for k,v in pairs(latest) do if v.hidden then latest[k]=nil end end
@@ -183,7 +196,8 @@ return function(engine,host,state,library,createLive)
         local recipients=0
         for _,r in ipairs(board) do
             local entry=sent and sent.status[r.name:lower()]
-            if eq(r.name,me) then r.status="Local"
+            if r.manual then r.status="Manual"
+            elseif eq(r.name,me) then r.status="Local"
             else
                 recipients=recipients+1
                 r.status=not sent and "Unsent" or sent.raw~=raw and "Needs update" or entry or "Unsent"
@@ -226,10 +240,10 @@ return function(engine,host,state,library,createLive)
             return report("Plan or channel changed. Review again.")
         end
         if not safe(raw) or not decode(engine,raw,me) then return report("Cannot share these fields. Check names and spell.") end
-        if not checkRoute(route) then return false end
+        if not checkRoute(route,current.c) then return false end
         local destinations,peers={},{}
         for _,r in ipairs(board) do
-            if not eq(r.name,me) then
+            if not r.manual and not eq(r.name,me) then
                 peers[r.name:lower()]="Pending"
                 if route=="Tells" then destinations[#destinations+1]="/tell "..r.name.." " end
             end
@@ -262,7 +276,7 @@ return function(engine,host,state,library,createLive)
         end
         local item,data=previewPreset(review.name)
         if not item or item.id~=review.id then return report("Preset changed. Review the saved copy again.") end
-        if not checkRoute(route) then return false end
+        if not checkRoute(route,item.config) then return false end
         local destinations={}
         if route=="Tells" then
             if not name(review.recipient) or eq(review.recipient,me) then
@@ -365,13 +379,21 @@ return function(engine,host,state,library,createLive)
         local plan,title
         if kind=="T" then plan,title=decodePreset(engine,data,me)
         else plan=decode(engine,data,me) end
-        if not plan then return end
+        if not plan or (plan.c.internal and not isHidden) then return end
         local raidPlan=kind=="P" and isHidden and live and live.eligible(sender,plan)
-        local observe=kind=="P" and not assigned(plan,me)
+        local listed,manual=assigned(plan,me)
+        local observe=kind=="P" and not listed
         if observe and not raidPlan then return end
         if raidPlan then live.supersede(sender,version) end
         local scoped=isHidden or plan.c.channel==hidden
         latest[key]={version=version,id=id,hidden=scoped}
+        -- A manual healer still owns a slot. Do not invite them as a spectator
+        -- or let an earlier proposal from this coordinator remain actionable.
+        if kind=="P" and manual then
+            dismiss()
+            if accepted and eq(sender,accepted.sender) then accepted=nil end
+            return
+        end
         local ticket=key.."."..version.."."..id
         if scoped and host.ucsScope then ticket=ticket.."."..host.ucsScope end
         local item={sender=sender,version=version,id=id,route=route,ticket=ticket,
@@ -504,7 +526,7 @@ return function(engine,host,state,library,createLive)
         end
         local c=offer.config
         c.groups,c.other=state.config.groups,state.config.other
-        c.follow,c.compact=follow,false
+        c.follow,c.compact=c.internal or follow,false
         if not state.act("save",c) then return report("Save failed. The previous plan is still active.") end
         if allowLive then live.accept(offer) end
         -- A locally chosen gem changes only this player's actions. ACK the coordinator's original proposal.

@@ -1,6 +1,7 @@
 -- Only the offline viewer imports this fixture. No server or social APIs are used.
 local engine = dofile("lib/engine.lua")
 engine.presets = dofile("lib/presets.lua")
+engine.comms = dofile("lib/comms.lua")
 return function(mode)
     -- Simulate only the clicks leading to a review in the offline demo.
     local clicks=({["compact-swap"]={"Swap to target"},["compact-delay"]={"Delay","+0.1 s"}})[mode]
@@ -28,11 +29,13 @@ return function(mode)
     local host=fake(mode=="review" and "Nysera" or "Liora")
     local controls=({tank="Tank",delay="Delay",permissions="Permissions"})[mode]
     local continuous=controls or mode=="sync" or mode=="review" or mode=="continuous" or mode=="compact" or mode=="full"
+    local split=mode=="team" or mode=="continuous" or mode=="plan"
+    if split then host.ucsAudience="LLRaid12345678" end
     local e = engine.new(host, {
         style="Timed CCH",target="Thorne",spell="Complete Heal",order="Liora, Aldren, Nysera, Caelis, Mira",
         preset=continuous and "No downtime CCH" or "Even CCH",
         interval=3,channel=mode=="review" and "@HealTeam" or "Raid",backup="Brom",groups="Elowen   /   Group 3",other="Torvik   /   Cures & spot heals",
-        compact=mode=="compact",follow=true
+        compact=mode=="compact",follow=true,internal=split,manual=split and "Aldren" or ""
     })
     e.roster={}
     for i,who in ipairs({"Liora","Aldren","Nysera","Caelis","Mira","Brom"}) do

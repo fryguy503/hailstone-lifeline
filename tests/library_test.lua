@@ -73,6 +73,20 @@ test("updates, renames and deletes are explicit and reject stale names and colli
     assert(not action("load","Sunday").ok and not host.saved.SUNDAY and host.writes==6)
 end)
 
+test("split presets keep manual slots without changing legacy copies or selecting a UCS room",function()
+    local previous=draft()
+    previous.internal,previous.manual=nil,nil
+    local save,host=fixture({Original=previous})
+    local c=draft()
+    c.internal,c.manual,c.ucsAudience=true,"Aldren, Mira","LocalRoom"
+    assert(save("create","Split",c).ok)
+    local reload=connect(engine,host).action
+    local old=reload("load","Original").config
+    local copy=reload("load","Split").config
+    assert(not old.internal and old.channel==c.channel and not old.ucsAudience)
+    assert(copy.internal and copy.manual==c.manual and copy.channel==c.channel and not copy.ucsAudience)
+end)
+
 test("name syntax, capacity and sorting are independent of active plans",function()
     local action,host = fixture()
     for _,name in ipairs({false,{},"","   ",".A","/say","A|B","A#2","A\n","A:2",("A"):rep(33)}) do

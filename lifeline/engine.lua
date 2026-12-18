@@ -1,4 +1,4 @@
--- All time is monotonic milliseconds. Time and incoming calls can only move the display.
+-- Deadlines use monotonic milliseconds. Only a local player action can request a spell.
 local M = {}
 M.styles = {"Timed CCH", "Staggered CCH", "Call relay", "Fast tank", "Group heal", "Spot heal", "HoT", "Cure"}
 M.hidden = "Hidden UCS"
@@ -8,7 +8,7 @@ end
 M.channels = {"Raid", "Group", "Tell next", "Silent", M.hidden}
 -- The chat client supplies the speaker. These literals also narrow the host's chat events.
 M.calls = {heal="Healing ", skip="Skipping ", relay="Handoff for ", sos="Extra heals needed on ", cover="Cover ",
-    status="Availability ",check="Ready check ",reply="Ready reply ",begin="Chain started "}
+    manual="LL ",test="Lifeline test ",status="Availability ",check="Ready check ",reply="Ready reply ",begin="Chain started "}
 local oldCalls = {heal="Healing on ", skip="SKIP on ", relay="CALL on ", sos=M.calls.sos}
 local function contains(list, value)
     for _, v in ipairs(list) do if v == value then return true end end
@@ -37,7 +37,7 @@ end
 function M.defaults(player)
     return {style=M.styles[1], interval=3, spell="Complete Heal", target="", order=player,
         preset="Even CCH", second="", lane=1, cast=10, recovery=2.5, recast=0, buffer=0,
-        backup="", groups="", other="", gaps="", channel="Raid", follow=true, compact=false}
+        backup="", groups="", other="", gaps="", channel="Raid", follow=true, compact=false, internal=false, manual=""}
 end
 
 function M.joined(channel)
@@ -65,6 +65,10 @@ function M.parse(input,me)
     local chain = c.style == M.styles[1] or c.style == M.styles[2] or c.style == M.styles[3]
     local relay = c.style == "Call relay"
     local target = chain or c.style == "Fast tank"
+    if input.internal~=nil and type(input.internal)~="boolean" then return nil,"Check the internal channel." end
+    c.internal=chain and input.internal==true and (c.channel=="Raid" or c.channel=="Group" or M.joined(c.channel)~=nil)
+    if c.internal then c.follow=true end
+    c.manual=""
     if not chain then c.backup="" end
     if not target then c.target="" end
     if relay then c.spell="" end
@@ -90,10 +94,42 @@ function M.parse(input,me)
     if #c.order > 240 then return nil, "Use a shorter healer list." end
     local plan, why = M.presets.schedule(c,order,me)
     if not plan then return nil,why end
+    -- The lane opener translates designated players' macros into ordered UCS calls.
+    -- Keep the same flag list on both lanes, even when their local schedules differ.
+    plan.manual={}
+    if chain and input.manual~=nil and input.manual~="" then
+        if type(input.manual)~="string" or #input.manual>240 or input.manual:find("%c") then
+            return nil,"Check the manual healer list."
+        end
+        if not c.internal then return nil,"Manual healers need Hidden UCS and a visible channel." end
+        local selected,ordered={},{}
+        for who in input.manual:gmatch("[^,%s]+") do
+            local key=who:lower()
+            if not seen[key] or selected[key] then return nil,"Use each manual healer once and include them in the rotation." end
+            selected[key]=true
+        end
+        for _,who in ipairs(order) do
+            if selected[who:lower()] then
+                plan.manual[who]=true
+                ordered[#ordered+1]=who
+            end
+        end
+        c.manual=table.concat(ordered,", ")
+    end
+    local openers={}
+    for i,who in ipairs(order) do
+        local lane=plan.lane and (2-i%2) or 1
+        if not plan.manual[who] then openers[lane]=openers[lane] or who end
+    end
+    if chain and (not openers[1] or plan.lane and not openers[2]) then
+        return nil,"Each lane needs a Lifeline healer to run the ready check."
+    end
+    plan.opener=openers[plan.lane or 1]
     local shared = table.concat({c.style,c.target,c.order,c.backup,tostring(c.interval),c.channel,
         table.concat(plan.gaps,","),c.preset,c.second,plan.lane or ""},"|"):lower()
     plan.c,plan.members,plan.chain,plan.relay,plan.timed = c,order,chain,relay,chain and not relay
     plan.aim = target and "tank" or c.style == "Group heal" and "group" or "current"
+    if c.internal then shared=shared.."|ucs|"..c.manual:lower() end
     plan.tag = M.tag(shared)
     return plan
 end
@@ -129,7 +165,8 @@ end
 function M.new(host, saved)
     local e = {visible=not host.loadWindow or host.loadWindow(), status={}, events={}, mode="Stopped", index=1, covering=false,
         me=host.me, preview=host.preview or false, revision=0}
-    local p,base,slot,reserve,coordinated
+    local p,base,slot,reserve,coordinated,route
+    local probe,canTest,macros,macroRoute,manualLane,incoming,opener
     local check,launched,votes
     local pending,lastSend,turn,revisions
     local statuses={"Ready","OOM","Break","Offline"}
@@ -155,11 +192,12 @@ function M.new(host, saved)
     local function waiting()
         if not p.chain or not p.c.follow or p.c.channel=="Silent" or e.covering then return end
         if coordinated and same(e.me,reserve) then return "Standby" end
-        if slot and slot~=e.index then return "Ready" end
+        if slot and not opener and slot~=e.index then return "Ready" end
     end
     local function reset(arm)
         if launched then e.status={} end
         pending,lastSend,turn,revisions=nil,nil,0,{}
+        probe,incoming=nil,nil
         e.index, e.mode, e.covering = 1, "Stopped", false
         check,launched=nil,nil
         e.resumeMode,e.unavailable=nil,nil
@@ -172,10 +210,18 @@ function M.new(host, saved)
     local function apply(plan)
         p,base = plan,plan
         e.config = p.c
+        route=p.c.internal and M.hidden or p.c.channel
+        macros,manualLane=nil,false
         slot=slotOf(e.me)
+        opener=same(e.me,p.opener)
         reserve=p.c.backup~="" and (not p.lane or p.lane==p.c.lane) and p.c.backup or nil
         coordinated=p.chain and p.c.follow and p.c.channel~="Silent" and p.c.channel~="Tell next"
             and (slot~=nil or same(reserve,e.me)==true)
+        local clients=reserve and 1 or 0
+        for _,who in ipairs(p.order) do
+            if p.manual[who] then manualLane=true else clients=clients+1 end
+        end
+        canTest=coordinated and route==M.hidden and clients>1 and M.comms~=nil
         e.status = {}
         e.revision = e.revision + 1
         reset(true)
@@ -184,7 +230,7 @@ function M.new(host, saved)
         local adjusted,why=M.adjusted(base,target,second,delay)
         if not adjusted then return false,why end
         if adjusted.cycle~=p.cycle or adjusted.targets[1]~=p.targets[1] or adjusted.targets[2]~=p.targets[2] then
-            pending,lastSend=nil,nil
+            pending,lastSend,probe,macros,incoming=nil,nil,nil,nil,nil
             if check then
                 reset(true)
                 note("Tank or delay changed. Start a fresh ready check.")
@@ -208,10 +254,11 @@ function M.new(host, saved)
     local initial = M.parse(saved,host.me)
     if initial then
         apply(initial)
-        note(e.mode=="Ready" and "Listening for "..p.order[1].."." or
+        note(e.mode=="Ready" and "Listening for "..p.opener.."." or
             e.mode=="Standby" and "On standby. Waiting for Cover." or "Plan loaded. Start when ready.")
     else
         e.config = M.defaults(host.me)
+        e.config.internal=true
         note("Set a tank and rotation, or choose a direct healing style.")
     end
 
@@ -271,7 +318,7 @@ function M.new(host, saved)
     end
     local function advance()
         if not p.chain then return end
-        turn,pending,lastSend=turn+1,nil,nil
+        turn,pending,lastSend,incoming=turn+1,nil,nil,nil
         e.index, e.covering, e.left = e.index % #p.order + 1, false, ms(p.gaps[e.index])
         e.warned=false
         e.duration = e.left
@@ -280,7 +327,7 @@ function M.new(host, saved)
     end
 
     local function cover()
-        e.covering,pending=true,nil
+        e.covering,pending,incoming=true,nil,nil
         if launched and e.alert and not same(e.me,reserve) then e.alert("confirmed",reserve) end
         note(active().." covers "..scheduled().." for this turn.")
         if same(active(),e.me) and not e.visible and host.notify then
@@ -294,7 +341,7 @@ function M.new(host, saved)
     end
 
     local function tag()
-        local scope=p.c.channel==M.hidden and host.ucsScope and "|"..host.ucsScope or ""
+        local scope=route==M.hidden and host.ucsScope and "|"..host.ucsScope or ""
         return M.tag(p.tag .. "|" .. e.me .. "|" .. p.c.spell .. scope)
     end
     local function callText(kind,index,legacySender)
@@ -326,7 +373,7 @@ function M.new(host, saved)
     end
     local function matchCall(body,sender,kind,index,mirror)
         local expected=callText(kind,index)
-        if p.c.channel==M.hidden or mirror then
+        if route==M.hidden or mirror then
             if same(body,"C1 "..p.tag.." "..expected) then return expected end
             return
         end
@@ -362,48 +409,78 @@ function M.new(host, saved)
         if #recent>32 then table.remove(recent,1) end
         return false
     end
-    local function dispatch(body,index,reply,mirror)
+    local function available(channel)
+        return host.present() and (not host.canSend or host.canSend(channel)) and
+            (not M.joined(channel) or (host.resolve and host.resolve(channel)))
+    end
+    local function visible(body)
+        if not available(p.c.channel) then return false end
+        local line=chat(nil,nil,body)
+        return line and line:sub(1,1)=="/" and host.send(line)~=false
+    end
+    local function internal(body)
+        return available(M.hidden) and host.sendUcs and host.sendUcs("C1 "..p.tag.." "..body)
+    end
+    local function dispatch(body,index,reply,mirror,announcement)
         local channel=p.c.channel
-        if channel==M.hidden then
-            return host.sendUcs and host.sendUcs("C1 "..p.tag.." "..body)
+        if route==M.hidden then
+            if not internal(body) then return false end
+            -- A public notification is informational. Never publish a failed UCS payload.
+            if p.c.internal and announcement and not visible(announcement) then
+                if host.notify then host.notify("Hidden UCS sent. Visible call failed. Check "..channel..".") end
+                return true,false,true
+            end
+            return true
         end
-        local line=reply and "/tell "..p.order[1].." "..body or chat(nil,index,body)
+        local line=reply and "/tell "..p.opener.." "..body or chat(nil,index,body)
         if line and (line:sub(1,1)~="/" or host.send(line)==false) then return false end
         if mirror and e.mirror and (channel=="Raid" or M.joined(channel)) then
             return true,e.mirror("C1 "..p.tag.." "..body)==false
         end
         return true
     end
-    local function sendCheck(body,reply,mirror)
-        local channel=p.c.channel
-        if not host.present() or (host.canSend and not host.canSend(channel)) or
-            (M.joined(channel) and not (host.resolve and host.resolve(channel))) then
-            note("Call channel unavailable. Check your group, raid or room.")
+    local function sendCheck(body,reply,mirror,announcement)
+        if not available(route) then
+            note(route==M.hidden and "Hidden UCS unavailable. Check Sync and the selected room."
+                or "Call channel unavailable. Check your group, raid or room.")
             return false
         end
-        if dispatch(body,nil,reply,mirror) then return true end
+        if dispatch(body,nil,reply,mirror,announcement) then return true end
         note("Message failed. Check the channel and try again.")
         return false
     end
+    local function comms()
+        if not probe then
+            probe=M.comms(host,p,reserve,scope(),note,internal,visible,duplicate)
+        end
+        return probe
+    end
+    function e.pulseComms()
+        if probe then probe.pulse() end
+    end
     local function checkText(kind,id,answer,number)
-        if kind=="reply" then return M.calls.reply.."for "..p.order[1].." - "..answer.." #"..number.." ["..id.."]" end
+        if kind=="reply" then return M.calls.reply.."for "..p.opener.." - "..answer.." #"..number.." ["..id.."]" end
         return M.calls[kind].."on "..tank(1).." ["..id.."]"
     end
     local function newCheck(id,owner)
+        probe=nil
         votes={}
-        local c={id=id,opener=p.order[1],owner=owner,count=1,total=#p.order+(reserve and 1 or 0),
+        local c={id=id,opener=p.opener,owner=owner,count=1,total=#p.order+(reserve and 1 or 0),
             complete=false,expires=host.now()+60000,left=60}
         if owner then
-            c.replies={[p.order[1]]="Ready"}
-            for i=2,#p.order do c.replies[p.order[i]]="Waiting" end
+            c.replies={}
+            for _,who in ipairs(p.order) do
+                c.replies[who]=who==p.opener and "Ready" or p.manual[who] and "Manual" or "Waiting"
+            end
             if reserve then c.replies[reserve]="Waiting" end
         end
         check=c
     end
     local function ask()
-        if blocked() then return note("Set yourself Ready before starting.") end
+        if not ready(p.opener) then return note("Set yourself Ready before starting.") end
         local id=scope().."-"..sequence()
-        if not sendCheck(checkText("check",id)) then return end
+        local message=manualLane and "Ready check on "..tank(1).." - manual healers, use your ready macro." or nil
+        if not sendCheck(checkText("check",id),false,false,message) then return end
         newCheck(id,true)
         note("Ready check sent. Waiting for replies.")
     end
@@ -436,23 +513,37 @@ function M.new(host, saved)
         e.status={}
     end
     local function canLaunch(id)
-        return check and id==check.id and check.owner and check.complete and not blocked()
+        return check and id==check.id and check.owner and check.complete and ready(p.opener)
     end
     local function launch(id)
         if not canLaunch(id) then return end
         local body=checkText("begin",id)
-        if not sendCheck(body) then return end
+        local first=p.manual[scheduled()] and "Chain started - "..scheduled().." first on "..tank().."." or nil
+        if first and not available(p.c.channel) then return note("Check the visible channel before calling "..scheduled()..".") end
+        if not sendCheck(body,false,false,first) then return end
         confirm(id)
-        lastSend={id=id,body=body}
-        note(p.relay and "Chain started. Press Call next after healing." or "Countdown started. Press Cast heal when ready.")
+        lastSend={id=id,body=body,announcement=first}
+        note(p.manual[scheduled()] and "Chain started. Waiting for "..scheduled().."'s macro."
+            or p.relay and "Chain started. Press Call next after healing." or "Countdown started. Press Cast heal when ready.")
         beginTurn()
     end
+    local function recordVote(who,answer)
+        if check.replies[who]==answer then return end
+        if check.replies[who]=="Ready" then check.count=check.count-1 end
+        check.replies[who]=answer
+        if answer=="Ready" then check.count=check.count+1 end
+        check.complete=check.count==check.total
+        if answer=="Not ready" and e.alert then e.alert("declined",who) end
+        local complete=p.timed and not p.manual[p.order[1]] and "Everyone is ready. Choose Start & Cast or Start chain."
+            or "Everyone is ready. Press Start chain."
+        note(check.complete and complete or who.." / "..answer)
+    end
     local function receiveCheck(sender,channel,body,wrongPlan)
-        if p.c.channel==M.hidden and channel~=M.hidden then return end
+        if route==M.hidden and channel~=M.hidden then return end
         local code,n=body:match(" %[(%x+)%-(%x+)%]$")
         if not code or #code~=8 or #n~=8 then return end
         if wrongPlan or code:lower()~=scope() then
-            if same(sender,p.order[1]) and same(channel,p.c.channel) and e.mode~="Stopped" and
+            if same(sender,p.opener) and same(channel,route) and e.mode~="Stopped" and
                 body:match("^Ready check on [A-Za-z]+ %[%x+%-%x+%]$") and not duplicate(sender,code..n) then
                 local warning=note("Plan mismatch with "..sender..". Check version, order, tank, backup and timing.")
                 if host.notify then host.notify(warning) end
@@ -461,28 +552,19 @@ function M.new(host, saved)
         end
         local id=code:lower().."-"..n:lower()
         if check and check.owner then
-            if check.id~=id or channel~=(p.c.channel==M.hidden and M.hidden or "Tell next") then return end
+            if check.id~=id or channel~=(route==M.hidden and M.hidden or "Tell next") then return end
             local i=slotOf(sender)
             local who=i and p.order[i] or same(sender,reserve) and reserve
-            if not who or i==1 then return end
+            if not who or who==p.opener or p.manual[who] then return end
             local number=tonumber(body:match(" #(%d%d?%d?%d?) %[")) or 0
             if number<=(votes[who] or 0) then return end
             for _,answer in ipairs({"Ready","Not ready"}) do
                 if same(body,checkText("reply",id,answer,number)) then
                     votes[who]=number
-                    if check.replies[who]==answer then return end
-                    if check.replies[who]=="Ready" then check.count=check.count-1 end
-                    check.replies[who]=answer
-                    if answer=="Ready" then check.count=check.count+1 end
-                    check.complete=check.count==check.total
-                    if answer=="Not ready" and e.alert then e.alert("declined",who) end
-                    local complete=p.timed and "Everyone is ready. Choose Start & Cast or Start chain."
-                        or "Everyone is ready. Press Start chain."
-                    note(check.complete and complete or who.." answered "..answer..".")
-                    return
+                    return recordVote(who,answer)
                 end
             end
-        elseif same(sender,p.order[1]) and same(channel,p.c.channel) and e.mode~="Stopped" and e.mode~="Paused" then
+        elseif same(sender,p.opener) and same(channel,route) and e.mode~="Stopped" and e.mode~="Paused" then
             if same(body,checkText("check",id)) then
                 if duplicate(sender,id) then return end
                 reset(true)
@@ -504,10 +586,10 @@ function M.new(host, saved)
         elseif action=="acceptCover" then detail="accepted by "..reserve
         elseif action=="declineCover" then detail="declined by "..reserve
         else detail="cancelled for "..scheduled() end
-        return M.calls.cover..detail.." ["..id.."]"
+        return M.calls.cover..detail..(id and " ["..id.."]" or "")
     end
     local function canCancel(who,by)
-        return same(who,by) or same(who,p.order[1]) or same(who,scheduled())
+        return same(who,by) or same(who,p.opener) or same(who,scheduled())
     end
     local function requestCover(by,id)
         local mine=same(e.me,reserve)
@@ -526,7 +608,7 @@ function M.new(host, saved)
         if action=="acceptCover" and not remote and not ready(reserve) then
             return note("Set yourself Ready before accepting cover.")
         end
-        if not remote and not sendCheck(coverText(action,id),false,true) then return end
+        if not remote and not sendCheck(coverText(action,id),false,true,coverText(action)) then return end
         pending=nil
         if action=="acceptCover" then return cover() end
         note(who..(action=="declineCover" and " declined" or " cancelled").." cover. "..scheduled().." still has the turn.")
@@ -542,7 +624,7 @@ function M.new(host, saved)
         if not slotOf(sender) or not nonce or #nonce~=8 then return end
         -- The opener can need cover before the first handoff. A ready listener who missed
         -- Start chain can verify that opening request against the same check and slot.
-        local pull=launched or check and check.response=="Ready" and same(sender,p.order[1]) and check.id
+        local pull=launched or check and check.response=="Ready" and same(sender,p.opener) and check.id
         if not pull then return end
         local id=stamp(pull).."-"..turn.."-"..nonce
         if same(body,coverText("cover",id)) and not duplicate(sender,id) and not pending then
@@ -582,7 +664,13 @@ function M.new(host, saved)
         local number=tonumber(body:match("%-(%d+)%]$"))
         if not number or number<turn or number>=turn+#p.order then return end
         local index=number%#p.order+1
-        if not same(sender,p.order[index]) and not (number==turn and e.covering and same(sender,reserve)) then return end
+        if number==turn and e.covering and same(sender,reserve) then
+            -- A confirmed backup can replace either kind of slot.
+        elseif p.manual[p.order[index]] then
+            local prefix="Manual "..index.." "
+            if not same(sender,p.opener) or body:sub(1,#prefix)~=prefix then return end
+            sender,body=p.order[index],body:sub(#prefix+1)
+        elseif not same(sender,p.order[index]) then return end
         if not same(body,handoff("heal",index,id,number)) and not same(body,handoff("skip",index,id,number)) then return end
         local recovered=number~=turn or not launched
         if not launched then confirm(id) end
@@ -591,14 +679,86 @@ function M.new(host, saved)
         advance()
     end
 
-    -- Incoming chat is advisory only. Match the expected sender, channel and entire current turn.
+    -- Only the lane opener translates a designated player's public macro.
+    -- The two-line social passes the turn on its second line.
+    local function macroText(i,successor)
+        local head="LL "..i.." "
+        local dest=" on "..tank(i)
+        successor=successor or nextName(i)
+        local tail=dest.." - "..successor.." next"
+        local marker=tostring(i):rep(5)
+        return {heal=head.."CH"..tail,skip=head.."Skip"..tail,ready=head.."Ready"..dest,
+            decline=head.."Not ready"..dest,incoming=marker.." INC CH on %T "..marker,
+            next=marker.." "..successor.." you're next!! "..marker}
+    end
+    local function macroList()
+        local prefix=chat(nil,nil,"")
+        if not macros or macroRoute~=prefix then
+            macros,macroRoute={},prefix
+            -- A coordinator can prepare both lanes, even when listening to only one.
+            for position,who in ipairs(p.members) do
+                if p.manual[who] then
+                    local i=p.lane and (position+1)//2 or position
+                    local successor=p.lane and (p.members[position+2] or p.members[2-position%2])
+                    local lines=macroText(i,successor)
+                    for k,line in pairs(lines) do lines[k]=prefix..line end
+                    macros[who]=lines
+                end
+            end
+        end
+        return macros
+    end
+    local function receiveMacro(sender,body)
+        if not opener or not manualLane or #body>180 or body:find("%c") then return end
+        local i=slotOf(sender)
+        local who=i and p.order[i]
+        if not who or not p.manual[who] then return end
+        e.tick()
+        body=clean(body):gsub(" +"," ")
+        local m=macroText(i)
+        if check and check.owner then
+            if same(body,m.ready) then recordVote(who,"Ready")
+            elseif same(body,m.decline) then recordVote(who,"Not ready") end
+            return
+        end
+        if not launched or e.covering or i~=e.index or e.mode=="Paused" or e.mode=="Stopped" then return end
+        local kind
+        if same(body,m.heal) then kind="heal"
+        elseif same(body,m.skip) then kind="skip"
+        elseif body:lower():find(" inc ch on ",1,true) then
+            incoming=nil
+            if not same(body,(m.incoming:gsub("%%T",tank(i)))) then return end
+            incoming=host.now()+15000
+            return note(who.." called a heal on "..tank()..". Waiting for the cue to "..nextName()..".")
+        elseif incoming and host.now()<incoming and same(body,m.next) then kind="heal"
+        else return end
+        local line="Manual "..i.." "..handoff(kind,i,launched,turn)
+        local sent=internal(line)
+        advance()
+        lastSend={id=launched.."-"..turn,body=line}
+        note(sent and who.." called "..active().." by macro." or "Macro received. UCS failed. Use Resend call.")
+    end
+
     function e.receive(sender, channel, body, mirror)
         if not name(sender) or type(body)~="string" or type(channel)~="string" then return end
         if not p or not p.chain or not p.c.follow or channel=="Silent" or same(sender,e.me) then return end
+        if not mirror and canTest and not launched and not check and e.mode~="Paused" and
+            (e.mode~="Stopped" or opener) and #body<=180 then
+            if channel==M.hidden and body:find("C1 "..p.tag.." Comms ",1,true)==1 then
+                return comms().receive(sender,body:sub(13),false)
+            elseif p.c.internal and same(channel,p.c.channel) and body:sub(1,#M.calls.test)==M.calls.test then
+                return comms().receive(sender,body,true)
+            end
+        end
+        if p.c.internal then
+            if mirror then return end
+            if same(channel,p.c.channel) then return receiveMacro(sender,body) end
+            if channel~=M.hidden or p.manual[participant(sender)] then return end
+        end
         if coordinated and body:sub(-1)=="]" then
             e.tick()
             if #body>180 then return end
-            if p.c.channel==M.hidden or mirror then
+            if route==M.hidden or mirror then
                 if not same(body:sub(1,12),"C1 "..p.tag.." ") then
                     if not mirror and body:match("^C1 %x%x%x%x%x%x%x%x Ready check ") then
                         receiveCheck(sender,channel,body:sub(13),true)
@@ -612,7 +772,7 @@ function M.new(host, saved)
             end
         end
         if (mirror and not (p.c.channel=="Raid" or M.joined(p.c.channel)))
-            or (not mirror and not same(channel,p.c.channel)) or e.mode=="Stopped" then return end
+            or (not mirror and not same(channel,route)) or e.mode=="Stopped" then return end
         if e.mode=="Paused" and not e.unavailable then return end
         if coordinated and body:sub(-1)=="]" then
             if body:sub(1,#M.calls.cover)==M.calls.cover then return receiveCover(sender,body) end
@@ -681,6 +841,11 @@ function M.new(host, saved)
             s.order,s.active,s.next,s.scheduled = p.order,active(),nextName(),scheduled()
             s.chain,s.timed,s.relay,s.aim,s.blocked = p.chain,p.timed,p.relay,p.aim,blocked()
             s.canWait=waiting()~=nil
+            s.opener,s.manual=p.opener,p.manual
+            s.canStartCast=p.timed and not p.manual[p.order[1]]
+            if p.c.manual~="" then s.macros=macroList() end
+            s.canTest=canTest and opener and needsCheck() and not check or false
+            s.comms=probe and probe.view()
             s.sharedCover=coordinated and reserve~=nil
             s.sharedStatus=launched~=nil
             s.statusName=slot and p.order[slot] or reserve
@@ -720,7 +885,7 @@ function M.new(host, saved)
         end
         local subject = same(p.c.backup,e.me) and "Cover" or p.aim == "tank" and tank(index) or p.c.style
         local preview
-        if launched and kind~="sos" and same(active(),e.me) then preview=handoff(kind,e.index,launched,turn) end
+        if launched and not p.c.internal and kind~="sos" and same(active(),e.me) then preview=handoff(kind,e.index,launched,turn) end
         return {label=("LL " .. label .. " " .. subject):sub(1,15),
             line="/lifeline " .. kind .. " " .. tag(), effect=effect, chat=chat(kind,index,preview) or "",
             token=tag()}
@@ -739,8 +904,8 @@ function M.new(host, saved)
         if M.joined(p.c.channel) and not (host.resolve and host.resolve(p.c.channel)) then
             return note("Cannot verify "..p.c.channel..". Check /list before pressing again.")
         end
-        local hidden=p.c.channel==M.hidden
-        if hidden and not (host.ucsStatus and host.ucsStatus()=="ready" and host.sendUcs) then
+        local hidden=route==M.hidden
+        if hidden and not (host.ucsStatus and host.ucsStatus()=="ready" and host.sendUcs and available(M.hidden)) then
             return note("Hidden UCS unavailable. Check Sync or change the call channel.")
         end
         if host.canSend and not host.canSend(p.c.channel) then
@@ -756,7 +921,8 @@ function M.new(host, saved)
         end
         local index=kind=="sos" and mySlot() or e.index
         local body=kind=="sos" and callText(kind,index) or handoff(kind,index,launched,turn)
-        local sent,missedMirror=dispatch(body,index,false,p.chain)
+        local announcement=p.c.internal and callText(kind,index) or nil
+        local sent,missedMirror,missedVisible=dispatch(body,index,false,p.chain,announcement)
         if not sent and (kind~="heal" or p.relay) then
             return note(hidden and "UCS call failed. Check Sync before trying again." or "Channel unavailable. Check chat.")
         end
@@ -765,12 +931,13 @@ function M.new(host, saved)
         if kind~="sos" then
             -- A successful spell request consumes this slot even when its announcement failed.
             advance()
-            if launched then lastSend={id=launched.."-"..turn,body=body,mirror=true} end
+            if launched then lastSend={id=launched.."-"..turn,body=body,mirror=true,announcement=announcement} end
         end
         if not sent then
             return note(lastSend and "Cast requested. Call failed. Use Resend call or tell the next healer." or
                 "Cast requested. Call failed. Tell the next healer manually.")
         end
+        if missedVisible then return note("UCS sent. Visible call failed. Check "..p.c.channel..".") end
         if missedMirror then note("Visible call requested. Quiet copy failed. Check the next turn.") end
     end
 
@@ -810,18 +977,26 @@ function M.new(host, saved)
             if action~="leaveZone" then withdraw() end
             reset(action=="reset")
             note(action=="reset" and "Rotation reset." or "Rotation stopped.")
+        elseif action=="testComms" and canTest and opener and needsCheck() and not check and value==tag() then
+            comms().start(sequence())
+        elseif action=="sendTest" and probe then probe.join(value)
+        elseif action=="closeTest" and probe then probe.close(value)
+        elseif action=="manualReady" and check and check.owner and value==check.id and p.manual[extra]
+            and (check.replies[extra]=="Manual" or check.replies[extra]=="Ready") then
+            recordVote(extra,check.replies[extra]=="Ready" and "Manual" or "Ready")
         elseif action=="check" and check and check.owner and check.id==value then ask()
         elseif action=="reply" then reply(value,extra)
         elseif action=="begin" then launch(value)
         elseif action=="beginHeal" then
-            if canLaunch(value) and p.timed then return press("heal",extra,value) end
+            if canLaunch(value) and p.timed and not p.manual[p.order[1]] then return press("heal",extra,value) end
         elseif action=="resend" and lastSend and value==lastSend.id then
-            if sendCheck(lastSend.body,false,lastSend.mirror) then note("Call resent. No spell requested.") end
+            if sendCheck(lastSend.body,false,lastSend.mirror,lastSend.announcement) then note("Call resent. No spell requested.") end
         elseif action=="acceptCover" or action=="declineCover" or action=="cancelCover" then
             return answerCover(action,e.me,value)
         elseif action == "run" and p.chain then
             if check then return end
-            if needsCheck() and slot==1 then return ask() end
+            if needsCheck() and opener then return ask() end
+            probe,incoming=nil,nil
             if e.mode=="Running" or e.mode=="Listening" or e.mode=="Ready" or e.mode=="Standby" then
                 if pending then
                     pending=nil
@@ -843,6 +1018,7 @@ function M.new(host, saved)
             note("Marked " .. active() .. " called locally.")
             advance()
         elseif action == "jump" and p.chain and p.order[value] then
+            incoming=nil
             if launched then
                 turn=turn-turn%#p.order+value-1
                 pending,lastSend,e.covering,e.unavailable,e.resumeMode=nil,nil,false,nil,nil
@@ -861,7 +1037,7 @@ function M.new(host, saved)
             if coordinated and reserve then
                 if not slot or pending or e.mode=="Paused" and not e.unavailable then return end
                 local id=stamp(launched).."-"..turn.."-"..sequence()
-                if sendCheck(coverText("cover",id),false,true) then requestCover(e.me,id) end
+                if sendCheck(coverText("cover",id),false,true,coverText("cover")) then requestCover(e.me,id) end
                 return
             end
             cover()

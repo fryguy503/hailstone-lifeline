@@ -2,9 +2,9 @@
 
 Lifeline coordinates healing in Hailstone’s **Modern** UI. The add-on accepts one cast request per explicit button or action command. It has no automatic casting, polling for low HP, retries, queued spells or delayed casts. Starting a timer, receiving a call, saving a social and picking up a button never invoke a spell.
 
-**Lifeline 0.7.0** · [Quick player FAQ](FAQ.md) · [Visual guide to calls, cover and all six chain styles (PDF)](https://github.com/fryguy503/hailstone-lifeline/releases/download/v0.7.0/Lifeline-0.7.0-Visual-Guide.pdf)
+**Lifeline 0.8.0** · [Quick player FAQ](FAQ.md) · [Visual guide to communication, macros and all six chain styles (PDF)](https://github.com/fryguy503/hailstone-lifeline/releases/download/v0.8.0/Lifeline-0.8.0-Visual-Guide.pdf)
 
-Update the whole team together, including the backup. Only the first healer presses **Start**. Once everyone answers **Ready**, a timed chain can open with **Start & Cast** or use **Start chain** followed by **Cast heal**. Shared **Cover** now needs the backup’s acceptance before the turn changes.
+Use **Hidden UCS** for messages between clients and **Visible calls** for the handoffs players read in raid, group or a joined channel. [Test comms](#test-comms-before-the-pull) shows who heard whom. [Manual healers](#include-manual-healers) can keep their slots and use ordinary chat macros. Only the first Lifeline healer in each lane runs the ready check.
 
 ## Install Lifeline
 
@@ -14,40 +14,84 @@ Update the whole team together, including the backup. Only the first healer pres
 
 Use the add-on manager so Hailstone chooses the right script folder for your version. The server must allow player scripts, Lifeline’s capabilities and the individual commands. Lifeline has a Modern UI window only. The Gamepad pack has no Lifeline window.
 
-A raid can use [Hidden UCS](#hidden-ucs) for coordination and keep readable handoffs in raid chat. [Live controls](#live-raid-controls) let the coordinator, delegates or raid adjust tanks and delays. This requires a Hailstone build with [per-add-on channels](https://github.com/projecthailstone/hailstone-client/pull/472) and working UCS. Regular chat sharing is still available on older clients.
+### Upgrading from 0.7.0
+
+Update every Lifeline player, including the backup. With no saved plan, setup starts with **Internal → Hidden UCS** and **Visible calls → Raid**. Existing plans and presets keep their previous routing. A saved Group or Raid plan still uses chat for ready checks until you change **Internal**. A saved Hidden UCS plan shows **Off** for visible calls.
+
+To switch an existing team, connect each Lifeline player to the same [Hidden UCS room](#hidden-ucs), change **Setup → Timing & calls**, save the plan and distribute it again. Review and replace old Lifeline hotbuttons after a route or assignment change. Older clients cannot accept a plan that separates internal messages from visible calls.
+
+Hidden UCS and [live raid controls](#live-raid-controls) need a Hailstone build with [per-add-on channels](https://github.com/projecthailstone/hailstone-client/pull/472) and working UCS. Teams without that support can still use **Internal → Use visible chat**.
 
 ## Set up a heal
 
 1. **Style** — Choose **Take turns** for a Complete Heal chain (CCH) or manual calls. Choose **On demand** to heal a tank, group or selected player whenever you press. Each option explains the effect.
 2. **Team & spell** — For timed or on-demand heals, choose a beneficial spell from **Memorized spells** or type its exact name. For a tank heal, enter the tank or select a player and choose **Use my target**. For a rotation, enter names in order or add raid members from **Add +**. Pick a healer to move up, move down or remove. Keep the backup outside the order. **Calls only** leaves casting to your own spell key. For on-demand heals, **Share with** is optional and only lists hotkey recipients.
-3. **Timing & calls** — A gap is the wait between two turns. A round ends when the first healer comes up again. The preview shows each offset from the first turn. For a [shared rotation](#start-a-shared-rotation), enable **Follow matching calls** on each client and choose a common call channel. Every cast still takes a press.
+3. **Timing & calls** — A gap is the wait between turns. A round ends when the first healer comes up again. The preview shows each offset from the first turn. Choose how [clients and players communicate](#choose-the-two-channels). For a shared rotation, match the channels, roster, tank, timing and manual flags on every Lifeline client.
 4. **Review** — Check your own turn, target, spell and handoff. **Save plan** activates the draft and resets the timer. To keep a reusable copy, enter a name and choose **Save preset**. You can do either or both. A saved preset by itself leaves the active plan and timer alone.
 
 For two clerics and a backup druid, try **Take turns → Even spacing**. A 10-second cast with 2.5 seconds of recovery and zero recast takes 12.5 seconds to reuse. At the default three-second gap, a cleric’s next turn comes after only six seconds. A 6.5-second gap gives each cleric 13 seconds. Check your own timing and allow for delay. See [all six chain styles](#chain-presets).
 
+## Choose the two channels
+
+In **Setup → Timing & calls**, set **Internal** to **Hidden UCS**. Choose **Raid**, **Group** or a joined channel such as `@HealTeam` for **Visible calls**. This turns on **Follow matching calls**. The UCS room and the visible channel must be separate.
+
+| Setting | What travels there |
+| --- | --- |
+| **Internal → Hidden UCS** | Plan and preset sharing, ready checks and replies, starts, turn updates, availability, backup decisions and test reports. Lifeline uses these messages to advance the display. |
+| **Visible calls → Raid, Group or @name** | Readable heal, skip, relay, SOS and cover announcements. A mixed team also sees a ready prompt and a first-turn cue when a manual healer starts. During a test, each participating player sends one numbered notice. |
+
+For example, the raid sees `Healing Thorne - Aldren next in 2.5s`. The pull and turn code stays in UCS. Seeing a public announcement does not advance a Lifeline client a second time. The opener also listens for [designated manual healers’ macros](#include-manual-healers).
+
+To use a channel that appears as `/1`, join it first, check `/list` and select its **name** in Setup. A teammate may see the same room as `/3`. Use the local number for that character’s macros.
+
+| Other setup | Behavior |
+| --- | --- |
+| **Visible calls → Off** | Hidden UCS only. Keep **Follow matching calls** on for a shared rotation. The test checks UCS alone. |
+| **Internal → Use visible chat** | Legacy shared rotation. The opener posts the ready check in the selected chat channel. Replies return by tell and handoffs include turn codes. |
+| **Tell next** | Only the next healer receives a tell. Coordinate readiness and cover manually. |
+| **Silent** | Local timing without announcements or SOS. Use **Called** to move the display. |
+| **Follow matching calls** off, where offered | Start and track turns locally. Incoming handoffs and cover requests are ignored. |
+
+## Test comms before the pull
+
+1. Save or accept the plan and check **Sync → UCS channel** on each Lifeline client. The same room should show **ready**. That status describes the local connection.
+2. Before the ready check, the first Lifeline healer in the lane opens **Chain → Test comms**. The test is available with at least two Lifeline participants, including the assigned backup. Test each lane separately.
+3. The other Lifeline healers and the backup press **Send test** once within 30 seconds. Each participating client sends a UCS signal and, if enabled, a visible test line. Each responder sends one receipt over UCS when all signals arrive or the listening window ends. Allow the opener five more seconds for reports.
+4. Read the opener’s **Listener** rows in **Full → Chain**. With two clerics and a druid, each row should show **2/2** under **Hidden UCS** and **2/2** under **Visible** if enabled. A result of **3/3 clients verified** means each client heard both other players on every tested channel.
+
+| Delivery details | What to check |
+| --- | --- |
+| **Chat missing from Liora** | The named listener missed Liora’s visible notice. Verify both characters’ group, raid or joined channel, local numbers and chat filters. |
+| **UCS missing from Liora** or **Both missing from Liora** | Compare UCS room, plan, version, channel access and whether Liora pressed **Send test**. Check visible membership too if both are missing. |
+| **No report** or **No signal or report** | The opener lacks the listener’s results. Check that client’s screen, connection and plan. Have them stay in the test until their report is sent. |
+| **Manual** | Check the player’s macro by hand. They do not need Lifeline and are excluded from the client count. |
+
+Run **Test comms** again after fixing a problem. **Start** ends the test and opens a separate ready check. Testing is optional and never marks a healer ready, advances a turn or requests a spell.
+
 ## Start a shared rotation
 
-Use Lifeline **0.7.0** on every healer. Save or accept the same tank, turn order, backup, chain style and timing. Each healer can use their own memorized spell. Everyone enables **Follow matching calls** and selects the same **Call channel** under **Setup → Timing & calls**. Use Group, Raid, a joined channel or Hidden UCS. **Share via** controls plan delivery separately.
+Save or accept matching plans on the Lifeline clients. Each healer can use their own memorized spell. For two clerics and a backup druid, Cleric 1 runs the check. Cleric 2 and the druid reply. Nobody needs to press Start at the same time.
 
-1. **First healer** — Press **Start** to open a 60-second ready check. You count as ready, even if someone else distributed the plan. With **Two lanes**, each lane has its own opener. Only the selected lane checks in the backup.
-2. **Other healers and backup** — Check the tank, gem and your availability. Each of you presses **Ready** or **Not ready**. Replies go by tell to the opener for visible channels, or over the same Hidden UCS channel for a hidden check. Change your answer while the check is open, or press **Reset** to withdraw. **Sync → Mark ready** reports hotkey setup separately.
-3. **First healer** — Check the count in compact view or individual replies in **Full → Chain**. A missing or negative answer holds the start. **Recheck** asks everyone again. After expiry or a plan, tank or timing change, use **Start** for a new check.
+1. **First Lifeline healer** — Press **Start** to open a 60-second ready check. You count as ready. With **Two lanes**, each lane has its own opener. Only the selected lane includes the backup. The player who shared the plan can be someone else.
+2. **Other Lifeline healers and backup** — Check your tank, gem and availability. Press **Ready** or **Not ready**. With **Internal → Hidden UCS**, both the check and replies travel over UCS. Change your answer while the check is open or press **Reset** to withdraw. **Sync → Mark ready** reports hotkey setup separately.
+3. **Opener** — Check the count in compact view or individual replies in **Full → Chain**. Wait for all replies, including [manual confirmations](#include-manual-healers). **Recheck** asks everyone again. After expiry or a plan, tank or timing change, use **Start** for a new check.
 
 ### Do I press Start chain and then Cast heal?
 
-Once the team is ready, the opener chooses one path.
+Once everyone is ready, the opener chooses one path. The first three rows assume slot 1 runs Lifeline.
 
-| Opening | What the first healer presses | When the next healer takes over |
+| Opening | What to press | When the next healer takes over |
 | --- | --- | --- |
 | Timed, cast immediately | **Start & Cast** | One press requests the first heal and sends the handoff. The second healer’s countdown starts on that call. |
 | Timed, prepare first | **Start chain**, then **Cast heal** when ready | Only the opening countdown starts at first. **Cast heal** requests the spell and sends the handoff. |
 | Calls only | **Start chain**, your normal spell key, then **Call next** | **Call next** passes the turn. Lifeline has no spell or timer in this style. |
+| Manual healer in slot 1 | The first Lifeline healer presses **Start chain**. The manual player casts separately and sends their handoff. | The opener relays that handoff over UCS. **Start & Cast** is unavailable for a manual first slot. |
 
-Other healers see **Listening** before the check and **Waiting for call** after a separate start. They follow the first handoff without pressing Start. The backup tracks the turn on **Standby** without a countdown or missed-turn warnings.
+Other Lifeline healers see **Listening** before the check and **Waiting for call** after a separate start. They follow the first handoff without pressing Start. The backup tracks the turn on **Standby** without a countdown or missed-turn warnings.
 
 ### Cover one turn
 
-1. A healer in the rotation presses **Cover** for the **current** slot. The backup sees **COVER REQUEST** with the scheduled healer and tank. The scheduled healer keeps the turn until the backup accepts.
+1. A Lifeline healer in the rotation presses **Cover** for the **current** slot. The backup sees **COVER REQUEST** with the scheduled healer and tank. The scheduled healer keeps the turn until the backup accepts.
 2. The backup has **10 seconds** to press **Accept cover** or **Decline**. The requester, opener or scheduled healer can cancel. A decline, cancellation or timeout leaves the turn in place. Request cover again if needed. A handoff clears the pending request.
 3. After accepting, the backup waits for **COVER NOW**, checks the tank and presses **Cast heal**. A timed replacement gets the full interval, even after a miss. In **Calls only**, use your normal spell key and **Call next**. The usual successor comes next and the backup returns to **Standby**.
 
@@ -57,20 +101,53 @@ Other healers see **Listening** before the check and **Waiting for call** after 
 
 - **Availability** — During a shared run, set your own status to **Ready**, **OOM**, **Break** or **Offline**. Your lane sees the change. An unavailable healer’s turn pauses until they return to Ready, skip or get coverage. An unavailable backup cannot accept cover. Availability during a run is separate from the pre-pull check.
 - **Missing call** — The sender can use **Resend call** to repeat their latest start or handoff while it’s still current. This never casts again or restarts a running countdown. A player who answered Ready and missed the start can join on a matching handoff or the opener’s first-slot Cover request while the check is open. A later matching call can catch up a follower who is less than one round behind.
-- **Plan mismatch** — Compare versions, call channels, tanks, order, backup, style and timing. Save or accept the corrected plan and repeat the check. If the group loses track, agree on the current healer before correcting a display or restarting together.
+- **Plan mismatch** — Compare versions, internal and visible channels, tanks, order, manual names, backup, style and timing. Save or accept the corrected plan and repeat the check. If the group loses track, agree on the current healer before correcting a display or restarting together.
 - **Next pull** — The opener presses **Reset**, then **Start**. Teammates still following simply answer again. Anyone who paused, zoned or used `/lifeline stop` should press **Reset** locally before the next check.
 
-Shared handoffs include a short code for the pull and turn. Lifeline checks the sender, channel, plan and turn to ignore repeated or stale handoffs. Chat and UCS delivery are best effort. A call reports the player’s action and cannot confirm that a heal landed.
+Lifeline checks the sender, channel, plan, pull and turn to ignore repeated or stale internal handoffs. Chat and UCS delivery are best effort. A call reports the player’s action and cannot confirm that a heal landed.
+
+## Include manual healers
+
+A manual healer uses their own spell key and posts a chat macro on the visible channel. Keep the player **in the rotation**, including in slot 1 if that is their usual turn. Each lane needs at least one rotation member running Lifeline. The backup also runs Lifeline and stays outside the order.
+
+1. Choose **Internal → Hidden UCS** and a shared visible channel. In **Setup → Team & spell**, pick a healer and check **Flag selected**, or enter the names under **Manual names**. Save the plan and distribute it to the Lifeline players.
+2. Open **Assignments → Manual macros**. Give each flagged healer their lines for the current slot, tank and successor. In **Two lanes**, use the slot number within that healer’s lane. The coordinator can see macros for both lanes. Use **Handoff** or **Guild line 1** followed by **Guild line 2** for a turn. **Ready**, **Not ready** and **Skip** are separate actions. These chat lines do not cast a spell.
+3. The first Lifeline healer in the lane presses **Start**. Manual healers answer the visible prompt with the generated **Ready** or **Not ready** line. After a player confirms directly, the opener can click **Confirm** beside their manual slot in **Full → Chain**. **Undo ready** withdraws that confirmation. The opener cannot override a **Not ready** reply. Ask that player to send **Ready** when ready.
+4. After the check passes, use **Start chain** if slot 1 is manual. The opener announces who heals first. Keep the opener connected and following. Only that client translates valid manual handoffs into UCS updates.
+
+### Existing two-line raid macro
+
+Suppose Aldren is manually healing Thorne in slot 1, with Selina next. Selina runs the check if she is the first Lifeline healer. Aldren can keep these raid lines if the client accepts `/rs` for raid chat.
+
+```text
+/rs 11111 INC CH on %T 11111
+/rs 11111 Selina you're next!! 11111
+```
+
+Aldren must target Thorne so the first line reaches the opener as `11111 INC CH on Thorne 11111`. Both lines must come from Aldren in the chosen channel on Aldren’s turn. The first line starts a **15-second** window. The second must arrive before it expires, with the correct slot marker and successor. Only the second line passes the turn. A literal `%T`, wrong target, wrong speaker or late second line cannot complete the handoff.
+
+### Compact calls for a manual slot
+
+For a different team with a manual healer in slot 2, Thorne as tank and Mira next, use the appropriate line from **Assignments** each time. These are four independent buttons.
+
+| Action | Raid chat example |
+| --- | --- |
+| Ready for this check | `/rsay LL 2 Ready on Thorne` |
+| Unable to start | `/rsay LL 2 Not ready on Thorne` |
+| Hand off after requesting a heal | `/rsay LL 2 CH on Thorne - Mira next` |
+| Skip this turn | `/rsay LL 2 Skip on Thorne - Mira next` |
+
+For Group use `/gsay`. For a joined channel, each player checks `/list` and uses their own number, for example `/1 LL 2 CH on Thorne - Mira next`. Recheck the macros after tank, roster or lane changes. If the backup has accepted **Cover**, the original healer’s macro cannot pass that covered turn.
 
 ## Save, change and share presets
 
-**My presets** holds up to 24 saved setups per character and server in a separate `presets-<tag>.lua` file. Existing 0.3.0 active plans still load. A preset keeps your team, spell, timing, channel, local display choices and private assignment notes. Pick a unique name of up to 32 characters. Start with a letter or digit. Use English letters, digits, spaces, periods, underscores, apostrophes or hyphens.
+**My presets** holds up to 24 saved setups per character and server in a separate `presets-<tag>.lua` file. Existing 0.3.0 active plans still load. A preset keeps your team, manual slots, spell, timing, channel choices, local display choices and private assignment notes. Pick a unique name of up to 32 characters. Start with a letter or digit. Use English letters, digits, spaces, periods, underscores, apostrophes or hyphens.
 
 - **Edit** — Open **Setup → My presets**, pick a name and choose **Edit preset**. Use any step to make changes. In **Review**, choose **Update preset → Confirm update** or enter another name and choose **Save a copy**. Activate it separately with **Save plan**. You can also rename or delete a saved entry from **My presets**.
-- **Send** — Both players need Lifeline 0.4.0 or later. Choose **Share preset** from the library or open **Sync → Presets**. Choose one player by tell, your group, your raid, a joined channel or **Hidden UCS**. Check the preview, then choose **Review share → Confirm send**. Keep Sync open for joined channels. The recipient can be outside the named team.
+- **Send** — Choose **Share preset** from the library or open **Sync → Presets**. Presets with separate internal and visible channels require **Hidden UCS** and Lifeline 0.8.0 or later. Other presets can also use tells, group, raid or a joined channel. Check the preview, then choose **Review share → Confirm send**. Keep Sync open for joined channels. The recipient can be outside the named team.
 - **Receive** — Open **Sync → Inbox**. For tells, joined channels or Hidden UCS from outside your raid, set the sender's exact character name first. Inspect the sender and the proposed settings. Edit **Save as** if the name is taken and choose **Save copy**, or choose **Dismiss**. Saving a copy never overwrites a preset, changes the active plan, sends a reply, places hotbuttons or casts.
 
-Everyone on a broadcast channel can read the preset name, participants, targets, spell, timing and call channel. Use a tell for one player. Private assignment notes, display and follow settings, alerts, commands, key bindings and slots stay local. A copy is independent. Send a fresh copy for later changes.
+Everyone on a broadcast channel can read the preset name, participants, manual slots, targets, spell, timing and call destination. Private notes, display choices, alerts, commands, bindings, hotbar slots and UCS room settings stay local. A copy is independent. Send a fresh copy for later changes.
 
 Use **Sync → Distribute** when each assigned healer needs to review their personal hotkeys for the active plan and report setup readiness. Use the same Lifeline version on every client for a shared rotation.
 
@@ -84,7 +161,7 @@ Use **Sync → Distribute** when each assigned healer needs to review their pers
 
 Check the server rules in Hailstone’s add-on UI. See [Hailstone’s script and social controls](https://github.com/projecthailstone/hailstone-client/blob/f0ece3a0e6f566929a8459edd2d244167562ef63/docs/plugins.md). Ask the server owner which features are permitted. A plain button that calls `/lifeline` still depends on the script.
 
-**Manual option without Lua** — Open the [plain social planner](index.html#plain) in a browser. Choose a healer, enter the actual character names and spell gem, and confirm the local channel number against `/list`. Select the lines and copy them into an empty **Commands** social, then place it manually. Verify your target and gem before each press. This version cannot check turns, switch targets, verify spell readiness or sync in game. A chat handoff may go out even if the spell fails. Distribute edits manually.
+**Manual option without Lua** — To participate in a Lifeline rotation, ask for your [manual macros](#include-manual-healers) from **Assignments**. For a team working entirely without Lifeline, use the [plain social planner](index.html#plain) in a browser. Enter the actual names and spell gem, confirm the channel number against `/list` and copy the lines into an empty **Commands** social. Verify your target and gem before pressing. Plain socials cannot check turns, verify healing or synchronize the team. Distribute edits manually.
 
 ## Optional Sentinel notifications
 
@@ -104,28 +181,30 @@ Lifeline works by itself. To add alerts, install or update [Sentinel](https://gi
 
 Lifeline checks the loaded plugin and `SentinelNotify.Status` before each cue. Only `v1:ready` allows a local `/sentinel notify lifeline` request. The command uses a fixed event, output style and validated character name or dash. It cannot carry a spell, a chat destination or another command. Sentinel shows a two-second banner and records the alert in its history. **Quiet mode** mutes the optional sound or speech. **Master Pause** suppresses alerts. Unloading, zoning, death or lost permissions stop notifications. New cues resume automatically when available. Stale cues never replay. Duplicate events within a second are dropped, with four alerts per second at most. The connection indicator refreshes while the tab is open. The integration never loads plugins, changes Sentinel rules or initiates casts.
 
-**Older Sentinel versions** — Sentinel 1.0.3 supports the original notification categories. The [Sentinel 1.0.2 chat rules](extras/sentinel-1.0.2.json) cover older handoff formats and requests for extra heals. They cannot check a local plan, see the countdown or track 0.7.0 ready checks and cover replies. Shared handoffs now carry a pull and turn code, so use the current service for these alerts. Disable old text rules in Sentinel to prevent duplicates.
+**Older Sentinel versions** — Sentinel 1.0.3 supports the original notification categories. The [Sentinel 1.0.2 chat rules](extras/sentinel-1.0.2.json) cover older handoff formats and requests for extra heals. They cannot check a local plan, see the countdown or track UCS ready checks and cover replies. Disable old text rules in Sentinel to prevent duplicates.
 
 ## Share hotkeys
 
 1. **Coordinator** — In **Setup**, choose a chain preset or direct style, enter the healers and save the plan. For a direct style, **Share with** lists recipients without imposing turns. The coordinator need not be in the rotation.
 2. **Healers** — Start Lifeline and open `/lifeline sync`. The **Inbox** listens to raid members and group chat by default. For tells, a joined channel or Hidden UCS outside a raid, set the coordinator’s exact character name first. This restricts all proposals to that name. A recipient needs no existing plan.
-3. **Coordinator** — Choose **Sync → Distribute**. Review names, lanes, targets, offsets and next calls. Choose **Share via**, then **Distribute hotkeys → Confirm send**. Tells send a copy to each assigned player and backup except yourself. Group, raid, joined channels and Hidden UCS broadcast the plan to everyone listening. Only named recipients get an offer. Keep Sync open for a joined-channel send. Use **Stop sharing** to cancel remaining messages.
-4. **Healers** — Inspect the sender, assignment and generated lines. **My spell** can replace the suggested spell with a local memorized one. Check its timing and target type. Choose whether to follow matching calls, then **Accept plan** or **Decline**. Both send a reply via Hidden UCS for a hidden offer or by tell for a visible one. Acceptance replaces the local active plan, preserves group and other notes, opens the full view and resets the timer. It never writes a social or presses a key.
+3. **Coordinator** — Open **Sync → Distribute**. Review names, lanes, targets, offsets and next calls. Plans with separate internal and visible channels always use **Hidden UCS**. Under **Share via**, choose the route if offered, then **Distribute hotkeys → Confirm send**. Everyone listening to a broadcast can read it. Only assigned Lifeline healers and the backup get a hotkey offer. **Manual** slots stay in order and have no hotkey reply to send. Use **Stop sharing** to cancel unsent messages.
+4. **Healers** — Inspect the sender, assignment and generated lines. **My spell** lets you choose a memorized spell, such as **Nature’s Touch** for the backup druid. Verify the timing and target type. Following is on for a plan with separate channels. Choose **Accept plan** or **Decline**. The reply goes over UCS for a hidden offer or by tell for a visible one. Acceptance replaces your active plan, preserves your notes, opens the full view and resets the timer. It never writes a social or presses a key.
 5. **Healers** — Use the display, or open **My set → Review hotkey set**. **Confirm set** rechecks all reviewed slots, reuses exact safe matches and writes missing buttons to empty slots. Pick up and place each button manually. If a write fails halfway, review again to reuse successful writes. **Mark ready** explicitly tells the coordinator you’re set.
-6. **Coordinator** — Check **Pending**, **Accepted**, **Ready** and **Declined**. A hotkey plan change shows **Needs update**. Redistribute to request new reviews. An unchanged resend retains existing replies. Switching between Hidden UCS and ordinary chat starts a new review for all healers. Old replies cannot update a new revision. A readiness reply is the healer’s report, with no inspection of their hotbar or spell state.
+6. **Coordinator** — Check **Pending**, **Accepted**, **Ready** and **Declined**. Hotkey readiness counts only assigned Lifeline recipients. The [pre-pull check](#start-a-shared-rotation) also requires manual healers to confirm. **Needs update** means the plan changed. Redistribute it to collect fresh replies. An unchanged resend retains existing replies. A new revision cannot use old replies. Lifeline does not inspect anyone’s hotbar or spell state.
 
 ### Channels and delivery
 
-**Share via** and **Setup → Timing & calls → Call channel** are independent. For example, send plans by tell, join `/join HealTeam` manually on each client and choose `@HealTeam` for handoffs. `/list` shows local numbers. A healer with `/2` and one with `/5` can use the same named channel. Calls can also use Raid, Group, Tell next, Silent or, for rotations, Hidden UCS. A call relay needs a non-silent destination. Regular chat offers use tells for replies. For Hidden UCS, Hailstone manages membership and carries the replies on the same shared channel.
+**Share via** sends setup data. **Internal** controls how clients coordinate a rotation. **Visible calls** selects the player announcements. Plans with separate channels always share over UCS. For other plans, **Share via** still lets you choose tells, group, raid, a joined channel or Hidden UCS. A hidden offer alone does not move a legacy chat rotation’s ready check onto UCS.
 
 The Modern window reads joined channel names from the chat filters. A joined-channel share verifies its name and number before every part. For a regular call, the window refreshes the name-to-number mapping about every 150 ms. A missing mapping or one older than 300 ms blocks the press before casting. After reordering channels, verify `/list` and let the display refresh. Channel names use ASCII letters, digits, hyphens and underscores.
 
-The chat format `[LL SY1]` carries validated plan fields, a revision and a checksum. It sends the full roster, designated targets, timing, spell and call destination. It omits personal notes, slot numbers, key bindings, commands and Lua. The receiving client builds all actions locally. Large proposals are split into bounded messages, paced at least 1.25 seconds apart. Partial messages expire after 30 seconds and complete offers after three minutes. Zoning stops queued distribution and clears unaccepted offers. Use a common language. Chat filters, server limits and dropped messages can require a resend. The checksum detects damage and provides no authentication. Verify the sender before accepting. The active plan persists per world and character. Inbox, sender restriction and response tracking last for this script session.
+UCS uses `SY1` for sharing. Ordinary chat sharing uses `[LL SY1]`. The message includes the roster, manual assignments, targets, timing, spell, channel choices, a revision and a checksum. Each recipient builds the hotbuttons locally. The data omits the sender’s UCS room setting, personal notes, hotbar slots, key bindings, commands and Lua. The checksum detects damage. Verify the sender before accepting.
+
+Large proposals go out in parts at least 1.25 seconds apart. Partial messages expire after 30 seconds and complete offers after three minutes. Zoning stops queued distribution and clears unaccepted offers. Chat filters, server limits and dropped messages can require a resend. The active plan persists per character and world. The inbox, sender restriction and response tracking last for this script session.
 
 ### Live raid controls
 
-For a typical raid, leave **Sync → UCS channel** on **Auto raid** and **Setup → Timing & calls** on **Raid**. Each client joins one quiet channel based on the raid leader. Healers see assignments, replies and control updates in Lifeline. Everyone in the raid can still read a handoff like `Healing Thorne - Aldren next in 2.5s [A1B2C3D4-0]` in `/rsay`. To use a visible UCS channel, join a separate room such as `/join HealTeam`, then choose `@HealTeam` in Setup. The quiet channel stays separate.
+For a raid, choose **Sync → UCS channel → Auto raid** and **Setup → Timing & calls → Internal → Hidden UCS**. Set **Visible calls** to **Raid**. Everyone in the raid can read a handoff like `Healing Thorne - Aldren next in 2.5s` while the clients coordinate on the raid leader’s UCS channel. To announce calls in a different room, use `/join HealTeam` and select `@HealTeam` in Setup.
 
 1. **Start a session.** The player who distributes a rotation through **Sync → Distribute → Hidden UCS** becomes its coordinator. This can be someone other than the raid leader. Recipients check the sender, review their hotbuttons and decide whether to **Follow live changes** when accepting. An unassigned raid member can open **Live! → Join as observer** to help without replacing their own plan.
 2. **Choose permissions.** Open **Live → Permissions**. The default is **Coordinator only**. Pick **Named delegates** for up to three other raid members or **Any raid member** for open control. Allow tank and delay changes independently. Only the coordinator can change permissions. A delegate or observer must be in the raid and participating in this session.
@@ -134,7 +213,7 @@ For a typical raid, leave **Sync → UCS channel** on **Auto raid** and **Setup 
 
 **In compact view**, a separate row below the healing buttons shows only the changes you can make in the connected session. Target a different living raid member in your zone and press **Swap to target**. For alternating tanks, pick **First tank** or **Second tank**. Check both names and press **Confirm swap**. Lifeline checks your target again before sending. To change timing, press **Delay**, type a gap or use the 0.1-second buttons, then check the cycle and press **Apply delay**. The timer and heal buttons stay visible throughout the review.
 
-On a raid or visible UCS route, the confirmation screen offers a readable announcement. Clear the checkbox to tell only Lifeline participants. The sender checks the visible destination again and submits the quiet change first. Received updates never send a second announcement. Matching handoffs can arrive on both routes and advance the display once. Each cast still needs a press.
+On a raid or visible joined channel, the confirmation screen offers a readable announcement. Clear the checkbox to tell only Lifeline participants. The sender checks the visible destination again and submits the UCS change first. Received updates never send a second announcement. If you change tanks, review any manual macros with the new target before resuming.
 
 **Coordinator downtime** is optional. Check **Allow any raid member during coordinator downtime** to temporarily let participants make the enabled changes. Confirmed death or a positive link-dead flag can enable access immediately. The coordinator sends quiet check-ins every five seconds while this option is on. Three missed intervals allow takeover during zoning or a disconnect. This is a contact timeout, so a stalled connection can look the same. Being in a different zone with working UCS does not trigger takeover. A player who loses their own UCS connection cannot make changes and gets a fresh grace period on reconnect.
 
@@ -144,7 +223,7 @@ When the coordinator returns to the same session, normal permissions resume. Aft
 
 ### Hidden UCS
 
-Hidden UCS uses ordinary Universal Chat Service channels to reach players on separate computers, including players in other zones on the same server. Each player needs Lifeline 0.7.0 for shared rotations and a Hailstone build with per-add-on UCS channels.
+Hidden UCS uses ordinary Universal Chat Service channels to reach players on separate computers, including players in other zones on the same server. Use a Hailstone build with per-add-on UCS channels. Update all participating Lifeline clients to 0.8.0, including the backup.
 
 **Server owners** — No additional configuration is needed. The server must provide working UCS channels. Normal permissions for player scripts, add-ons, chat, events and channel commands apply.
 
@@ -152,14 +231,14 @@ Hidden UCS uses ordinary Universal Chat Service channels to reach players on sep
 
 1. Open `/lifeline sync` and check the audience and status. New characters on a compatible client start with **Auto raid** enabled. Join a raid and wait for **ready**. Older saved choices, including opting out, are preserved. For a previous shared-channel setup, open **UCS channel**, choose **Auto raid** and press **Save & join** on each client.
 2. Outside a raid, enter the sender’s character name in **Sync → Inbox** and choose **Set coordinator**. Inside a raid this is optional. A set name restricts offers to that player.
-3. The coordinator chooses **Hidden UCS** under **Sync → Distribute → Share via** or **Sync → Presets → Send via**, checks the preview and confirms. Recipients review and accept or dismiss each offer. Accept, decline and readiness replies to a hidden hotkey offer go over UCS. Presets never send replies.
-4. To keep group or raid calls readable, leave **Setup → Timing & calls → Call channel** on Group or Raid. For handoffs without a chat line, choose **Hidden UCS** here too and share that plan. Each healer checks **Follow matching calls**. The first healer [opens the ready check](#start-a-shared-rotation). Only a player press can heal, skip, relay or request help.
+3. The coordinator reviews **Sync → Distribute → Share via** or **Sync → Presets → Send via**. Plans with separate channels require **Hidden UCS**. Replies to a hidden hotkey offer also use UCS. Presets never send replies.
+4. Choose the [internal and visible channels](#choose-the-two-channels). Save the plan or accept the shared copy. The first Lifeline healer in each lane can use [Test comms](#test-comms-before-the-pull) before opening the ready check. Each player controls their own casting.
 
 #### Choose the audience in Sync → UCS channel
 
 | Choice | How it works |
 | --- | --- |
-| **Auto raid** | Each client derives the same channel name from the raid leader. Lifeline listens only to current raid members. A leadership change moves the team to the new leader’s channel. Leaving the raid ends the subscription. Without a leader, Lifeline waits. No invite or character names go to visible chat. |
+| **Auto raid** | Each client derives the same channel name from the raid leader. Lifeline listens only to current raid members. A leadership change moves the team to the new leader’s channel. Leaving the raid ends the subscription. Without a leader, Lifeline waits. Membership changes stay off visible chat. |
 | **Named** | Enter the same name on each client. Use 1–24 English letters or digits starting with a letter. **Generate raid channel** suggests a fresh name for your team. Share it yourself and choose **Save & join**. **Auto join & leave quietly** starts checked. |
 | **Joined only** | Choose **Named**, uncheck **Auto join & leave quietly**, and choose **Save & listen**. Manually join the UCS channel first. Hailstone leaves membership under your control. |
 
@@ -167,19 +246,21 @@ Hidden UCS uses ordinary Universal Chat Service channels to reach players on sep
 
 **Save only** stores the selection with Hidden UCS off. Clear the **Hidden UCS** checkbox at any time to stop listening. Settings apply per character and server profile. Receiving plans never changes membership. Automatic membership uses a normal UCS slot. Hailstone manages it while needed and may keep a channel that the player or another add-on still uses.
 
-When changing channels or raid leaders, check the new audience before sharing again. Old UCS offers, pending sends and readiness replies are cleared. Hidden rotations stop. Review and replace old hidden-call hotbuttons after upgrading or changing channels, then restart the rotation. Regular group or raid hotbuttons can stay in place.
+Changing the UCS room, including an Auto raid leader change, clears outstanding UCS offers, pending sends, test results and readiness replies. Rotations using UCS stop. Check the new audience, review the Lifeline hotbuttons, share again and retest. Chat-only rotations keep their existing call route.
 
-**Privacy** — Hidden means omitted from normal Hailstone chat. Even a generated name or a leader-based name can be guessed. The server and anyone listening can read the roster, spells, targets and replies. A hotkey offer appears only for listed players who trust the sender. A shared preset can reach any trusted listener. Use tells to send to a single person. For restricted access, have the server enforce password or invitation rules and choose **Joined only**. If your UCS server supports password-protected channels, the manual command is `/join TeamName:password` with both values replaced. Enter only the channel name in Lifeline. Never put a password in a preset or chat message.
+**Privacy** — Hidden means omitted from normal Hailstone chat. Even a generated name or a leader-based name can be guessed. The server and anyone listening can read the roster, spells, targets and replies. A hotkey offer appears only for listed players who trust the sender. A shared preset can reach any trusted listener. For restricted access, have the server enforce password or invitation rules and choose **Joined only**. If your UCS server supports password-protected channels, the manual command is `/join TeamName:password` with both values replaced. Enter only the channel name in Lifeline. Never put a password in a preset or chat message.
 
 **Channel status** — **Not joined** means you still need to join manually. **No raid** means no leader is available. If a channel or API changes, review the selection and save again. Lifeline never switches to another audience on a failed join.
 
-**If it fails** — Check the status in Sync. Update an unsupported client, check chat and channel command permissions for **disabled**, free a UCS channel slot for **full**, or wait for a connection if **joining** or **offline**. Turn Hidden UCS off and on after a failed join. To stop using it, choose a different call channel and clear the checkbox. A failed send never redirects to visible chat. If a hidden call channel is unavailable, Lifeline blocks the press before targeting. If the cast was already requested and the handoff failed, notify the next healer. Once the channel is available, use **Resend call** if it’s still shown. This repeats only the message.
+**If it fails** — Check Sync. Update an unsupported client, check chat and channel command permissions for **disabled**, free a UCS channel slot for **full**, or wait for a connection if **joining** or **offline**. Turn Hidden UCS off and on after a failed join. A failed internal send never redirects its data to public chat.
+
+Lifeline checks UCS and the selected visible destination before targeting for a shared heal. If a requested cast’s handoff fails, tell the next healer. Once the connection returns, **Resend call** repeats the message without recasting. If UCS succeeded and only the visible announcement failed, check the raid, group or joined channel and reach any manual healer directly. To return to chat-only coordination, remove manual flags, select **Internal → Use visible chat** with a shared visible destination and save the plan on the team.
 
 ### Optional filter for ordinary chat sharing
 
-For a team on the same UCS service, each player can join a dedicated channel such as `/join HealTeam`. Select that joined channel in **Sync** for data and keep **Setup → Timing & calls** on Group or Raid for the calls people need to see. Outside a raid, set the coordinator in **Sync → Inbox** first.
+For a legacy plan using ordinary chat sharing, each player can join a dedicated channel such as `/join HealTeam`. Select that joined channel in **Sync** for data and keep **Visible calls** on Group or Raid. Outside a raid, set the coordinator in **Sync → Inbox** first.
 
-On Hailstone 0.7.4-beta and later, each player can use `/filter name add *[LL SY1]` to hide matching sync lines in the chat window. If custom filters are disabled, `/filter name on` enables the whole list. Undo the new entry with `/filter name remove *[LL SY1]`. The filter matches across channels and characters sharing those settings. Add-ons still receive the messages, and chat logs can retain them. Anyone joined can read the traffic. This filter does not hide ordinary calls such as `Healing Thorne - Aldren next in 3.0s [A1B2C3D4-0]`.
+On Hailstone 0.7.4-beta and later, each player can use `/filter name add *[LL SY1]` to hide matching sync lines in the chat window. If custom filters are disabled, `/filter name on` enables the whole list. Undo the new entry with `/filter name remove *[LL SY1]`. The filter matches across channels and characters sharing those settings. Add-ons still receive the messages, and chat logs can retain them. Anyone joined can read the traffic. This filter does not hide legacy chat handoffs such as `Healing Thorne - Aldren next in 3.0s [A1B2C3D4-0]`.
 
 ## Chain presets
 
@@ -209,7 +290,7 @@ On Hailstone 0.7.4-beta and later, each player can use `/filter name add *[LL SY
 
 - Each timed handoff starts the next interval. The display holds at zero. The current healer can press **Cast late** or **Skip**, or a healer can request [cover](#cover-one-turn). Only the active character can request a chain cast.
 - **Called** marks another healer’s turn locally without sending chat. Click a rotation number to select that healer locally. **Pause** freezes timing and following. **Reset** returns to the first slot and clears your check. On shared rotations, the [ready check](#start-a-shared-rotation) also applies to heal and skip hotbuttons.
-- The **Assignments** view includes the tank rotation and backup, free-text group assignments, other duties and recent activity. Mana readings are advisory. A missing reading displays as unknown.
+- The **Assignments** view includes the tank rotation and backup, manual macro examples for each lane, free-text group assignments, other duties and recent activity. Mana readings are advisory. A missing reading displays as unknown.
 
 ## One-press controls and hotkeys
 
@@ -219,14 +300,14 @@ The saved social contains one plan-specific `/lifeline` command. Keep the script
 
 ## Offline preview and verification
 
-The browser rehearsal uses a single local clock per lane. Use the Modern add-on for the multiplayer ready check, confirmed cover, shared availability and **Resend call**.
+The browser rehearsal uses a single local clock per lane. Use the Modern add-on for separate channels, communication tests, mixed manual rotations, the multiplayer ready check, confirmed cover, shared availability and **Resend call**.
 
 Download and extract the [source archive](https://github.com/fryguy503/hailstone-lifeline/archive/refs/heads/main.zip), then open `index.html` locally in a browser. Open [Setup](index.html#setup) to try the four steps. Each simulated player has a separate preset library in browser storage when available. Shared copies stay in this rehearsal and pending invitations clear on reload. Use the bell for Sentinel, **Sync** for hotkey sharing and **Hotbuttons → Plain social** for manual setup. The rehearsal models all players locally and uses example command text. Sentinel audio styles are visual examples in the browser. The native Lua version checks the active character and generates guarded socials. The web assets stay out of the add-on archive.
 
-- Run each `tests/*_test.lua` file with Lua from this checkout. `lua tests/host_test.lua` covers the opener, backup, shared status and missed calls. `lua tests/control_test.lua` exercises multiple clients, stale messages, permissions and failover. `lua tests/raid_test.lua` checks the evidence used for roster, target and availability decisions. Tests use simulated host, script and UI APIs.
+- Run each `tests/*_test.lua` file with Lua from this checkout. `lua tests/comms_test.lua` checks communication tests and manual replies. `lua tests/host_test.lua` covers the opener, backup, separate channels, per-listener results, manual macros, shared status and missed calls. `lua tests/control_test.lua` exercises multiple clients, stale messages, permissions and failover. `lua tests/raid_test.lua` checks the evidence used for roster, target and availability decisions. Tests use simulated host, script and UI APIs.
 - To verify the fallback, build `tests/sentinel_kit_test.cpp` with Sentinel 1.0.2’s `src/engine.cpp`, C++20 and its `src` and `vendor` include paths. Pipe `extras/sentinel-1.0.2.json` to the executable. The companion Sentinel branch tests the notification service in its own SDK harness.
 - Run `node --test tests/model.test.js` for the companion. `node tests/browser.cjs` needs Playwright and Chrome.
 - On Windows, run `./tests/Preview.ps1 -ClientDir <Hailstone-runtime> -GameDir <game-assets> -Mode full` with PowerShell 7.4 or newer. Modes include `full`, `compact`, `compact-swap`, `compact-delay`, `tank`, `delay`, `permissions`, `hotkeys`, `setup`, `team`, `plan`, `presets`, `spot`, `continuous`, `sync`, `review` and `alerts`. The isolated Hailstone viewer runs the actual Lua view against a fixed synthetic state. Each run stages a temporary runtime and PNG under ignored `checks/`. Keep game imagery out of source control.
-- Rebuild with `./Package.ps1 -ClientSource <hailstone-client-checkout>`. This reads Hailstone’s `tools/make_addon.py` from `upstream/main` and creates an unsigned package under `release/unsigned/`. Maintainers can pass `-Signer` and `-SigningKey` with the existing Hailstone signer and Lifeline key outside the checkout. This verifies both signatures and updates the [repository manifest](hailstone-addon.txt). Publish the signed `hailstone-addon.txt` and ZIP from `release/v0.7.0/` together. Attach `Lifeline-0.7.0-Visual-Guide.pdf` as a separate release asset. The repository manifest uses absolute download URLs.
+- Rebuild with `./Package.ps1 -ClientSource <hailstone-client-checkout>`. This reads Hailstone’s `tools/make_addon.py` from `upstream/main` and creates an unsigned package under `release/unsigned/`. Maintainers can pass `-Signer` and `-SigningKey` with the existing Hailstone signer and Lifeline key outside the checkout. This verifies both signatures and updates the [repository manifest](hailstone-addon.txt). Publish the signed `hailstone-addon.txt` and ZIP from `release/v0.8.0/` together. Attach `Lifeline-0.8.0-Visual-Guide.pdf` as a separate release asset. The repository manifest uses absolute download URLs.
 
 The baseline implementation follows [Hailstone f0ece3a0](https://github.com/projecthailstone/hailstone-client/tree/f0ece3a0e6f566929a8459edd2d244167562ef63) and its [script API](https://github.com/projecthailstone/hailstone-client/blob/f0ece3a0e6f566929a8459edd2d244167562ef63/docs/scripting-reference.md), [plugin windows](https://github.com/projecthailstone/hailstone-client/blob/f0ece3a0e6f566929a8459edd2d244167562ef63/docs/plugins.md) and [social API](https://github.com/projecthailstone/hailstone-client/blob/f0ece3a0e6f566929a8459edd2d244167562ef63/docs/ui-api-reference.md). The manifest requests read, commands, target, actions, chat, events and UI access and the Me, Spawn and Target TLOs. Ordinary chat sync works without Hidden UCS. The optional Hidden UCS integration detects `hailstone.ucs_status`, `hailstone.ucs_subscribe`, `hailstone.ucs_send` and `hailstone.ucs_channel` at runtime and uses existing `events` and `chat` permissions.

@@ -118,6 +118,7 @@ local function clientFixture(name)
         files[file] = data
     end
     local modules = {engine=engine, mq=mq, hailstone=client, presets=engine.presets,
+        comms=dofile("lifeline/comms.lua"),
         raid=dofile("lifeline/raid.lua"), control=dofile("lifeline/control.lua"),
         sync=dofile("lifeline/sync.lua"), alerts=dofile("lifeline/alerts.lua"), library=dofile("lifeline/library.lua")}
     local env = setmetatable({
@@ -152,13 +153,14 @@ local function clientFixture(name)
 end
 
 -- Deliver the actual outgoing line through a different script's registered listener.
--- All visible ready replies go by tell, even when the check went to a joined room.
-local function message(from,kind,line)
+-- In split mode the notification and the control frame travel independently.
+local function message(from,kind,line,visible)
     local s=from.ui.snapshot()
     local channel=s.config.channel
     local prefix=assert(({check="Ready check ",reply="Ready reply ",begin="Chain started ",
-        heal="Healing ",cover="Cover ",skip="Skipping ",relay="Handoff for ",status="Availability "})[kind])
-    if channel==engine.hidden then
+        heal="Healing ",cover="Cover ",skip="Skipping ",relay="Handoff for ",status="Availability ",
+        sos="Extra heals needed on ",test="Lifeline test ",manual="LL "})[kind])
+    if channel==engine.hidden or (s.config.internal and not visible) then
         local frame=assert(line or from.frames[#from.frames])
         assert(frame:find("C1 "..s.tag.." "..prefix,1,true)==1)
         return function(to,sender) to.listener(sender or from.player.name,frame,"lifeline") end
@@ -189,7 +191,8 @@ end
 -- Consume just the one expected check message, preserving the command and UCS
 -- logs for separate assertions about targeting, casting and live mirrors.
 local function checkAction(f,action,...)
-    local hidden=f.ui.snapshot().config.channel==engine.hidden
+    local c=f.ui.snapshot().config
+    local hidden=c.channel==engine.hidden or c.internal
     local commands,frames=#f.commands,#(f.frames or {})
     f.ui.act(action,...)
     assert(#f.commands==commands+(hidden and 0 or 1))
@@ -495,18 +498,19 @@ test("real entry point only casts on a reviewed player command", function()
     assert(f.ui.snapshot().mode == "Stopped" and #f.commands == 3)
 end)
 
-local function rotation(channel,style,withBackup)
+local function rotation(channel,style,withBackup,internal)
     local team={clientFixture("Aldren"),clientFixture("Liora")}
     if withBackup then
         team[3]=clientFixture("Mira")
         team[3].spell,team[3].gem="Nature's Touch",2
     end
     for i,f in ipairs(team) do
-        if channel==engine.hidden then f.addCustom() end
+        if channel==engine.hidden or internal then f.addCustom() end
         f.player.in_group=true
         f.start()
         local c=engine.defaults(f.player.name)
         c.target,c.order,c.channel,c.spell="Thorne","Aldren, Liora",channel,f.spell
+        if internal then c.internal=true end
         if withBackup then c.backup="Mira" end
         if style then c.style=style end
         assert(f.ui.act("save",c))
@@ -517,6 +521,311 @@ local function rotation(channel,style,withBackup)
     end
     return table.unpack(team)
 end
+
+for channel,prefix in pairs({Group="/gsay ",Raid="/rsay ",["@Cleric_Room"]="/1 "}) do
+    test("UCS coordinates the chain while "..channel.." carries code-free notifications",function()
+        local lead,peer,backup=rotation(channel,nil,true,true)
+        local team={lead,peer,backup}
+        for _,f in ipairs(team) do
+            assert(f.ui.snapshot().config.internal and f.host.load().internal)
+            assert(f.ui.snapshot().ucs=="ready")
+        end
+        -- A visible line must not open a check, even if it contains a valid tag.
+        local request=checkAction(lead,"run")
+        local id=lead.ui.snapshot().check.id
+        message(lead,"check",prefix.."Ready check on Thorne ["..id.."]",true)(peer)
+        assert(not peer.ui.snapshot().check)
+        for _,f in ipairs({peer,backup}) do
+            request(f)
+            checkAction(f,"reply",id,"Ready")(lead)
+        end
+        assert(lead.ui.snapshot().check.complete)
+        local started=checkAction(lead,"begin",id)
+        started(peer)
+        started(backup)
+        for _,f in ipairs(team) do assert(#f.commands==0 and #f.frames==0) end
+
+        peer.ui.act("status","Liora","OOM")
+        local oom=message(peer,"status")
+        oom(lead)
+        oom(backup)
+        assert(lead.ui.snapshot().status.Liora=="OOM" and #peer.commands==0)
+        peer.ui.act("status","Liora","Ready")
+        local ready=message(peer,"status")
+        ready(lead)
+        ready(backup)
+        assert(backup.ui.snapshot().status.Liora=="Ready" and #peer.commands==0)
+
+        lead.command("heal",lead.ui.snapshot().token)
+        assert(#lead.commands==3 and lead.commands[2]=="/cast 4" and #lead.frames==1)
+        assert(lead.commands[3]==prefix.."Healing Thorne - Liora next in 3.0s")
+        local visible=message(lead,"heal",nil,true)
+        local tagged=message(lead,"heal",prefix..lead.frames[1]:sub(13),true)
+        local hidden=message(lead,"heal")
+        for _,f in ipairs({peer,backup}) do
+            visible(f)
+            tagged(f)
+            assert(f.ui.snapshot().active=="Aldren")
+            hidden(f)
+            assert(f.ui.snapshot().active=="Liora")
+        end
+        peer.ui.act("cover","Liora","Thorne")
+        local route=engine.joined(channel) and "/2 " or prefix
+        assert(#peer.commands==1 and peer.commands[1]==route.."Cover request - Mira, heal Thorne for Liora")
+        message(peer,"cover",nil,true)(backup)
+        assert(not backup.ui.snapshot().pendingCover)
+        local cover=message(peer,"cover")
+        cover(lead)
+        cover(backup)
+        backup.ui.act("acceptCover",backup.ui.snapshot().pendingCover.id)
+        route=engine.joined(channel) and "/3 " or prefix
+        assert(#backup.commands==1 and backup.commands[1]==route.."Cover accepted by Mira")
+        message(backup,"cover",nil,true)(peer)
+        assert(peer.ui.snapshot().turn)
+        local accepted=message(backup,"cover")
+        accepted(peer)
+        accepted(lead)
+        assert(not peer.ui.snapshot().turn and backup.ui.snapshot().turn)
+        backup.command("heal",backup.ui.snapshot().token)
+        assert(#backup.commands==4 and backup.commands[3]=="/cast 2")
+        assert(backup.commands[4]==route.."Healing Thorne - Aldren next in 3.0s")
+        local replacement=message(backup,"heal")
+        replacement(lead)
+        replacement(peer)
+        assert(lead.ui.snapshot().turn and backup.ui.snapshot().mode=="Standby")
+        lead.command("sos",lead.ui.snapshot().token)
+        assert(lead.commands[4]==prefix.."Extra heals needed on Thorne" and lead.ui.snapshot().turn)
+        lead.command("skip",lead.ui.snapshot().token)
+        assert(lead.commands[5]==prefix.."Skipping Thorne - Liora next in 3.0s")
+        message(lead,"skip")(peer)
+        assert(peer.ui.snapshot().turn)
+    end)
+end
+
+for _,channel in ipairs({"Hidden UCS","Group","Raid","@Cleric_Room"}) do
+    test("the pre-pull test validates all three clients on "..channel,function()
+        local visible=channel~=engine.hidden
+        local lead,peer,backup=rotation(channel,nil,true,visible)
+        local team={lead,peer,backup}
+        local function deliver(f)
+            assert(#f.frames==1 and f.frames[1]:find("C1 "..f.ui.snapshot().tag.." Comms test ",1,true)==1)
+            assert(#f.commands==(visible and 1 or 0))
+            for _,to in ipairs(team) do
+                if f~=to then
+                    to.listener(f.player.name,f.frames[1],"lifeline")
+                    if visible then message(f,"test",nil,true)(to) end
+                end
+            end
+        end
+        assert(lead.ui.snapshot().canTest and not peer.ui.snapshot().canTest)
+        lead.ui.act("testComms",lead.ui.snapshot().token)
+        deliver(lead)
+        local id=lead.ui.snapshot().comms.id
+        for _,f in ipairs({peer,backup}) do
+            assert(f.ui.snapshot().comms.id==id and #f.frames==0 and #f.commands==0)
+            f.ui.act("sendTest",id)
+            deliver(f)
+        end
+        for _,f in ipairs({peer,backup}) do
+            f.step(1500)
+            assert(#f.frames==2 and f.frames[2]:find("C1 "..f.ui.snapshot().tag.." Comms report ",1,true)==1)
+            lead.listener(f.player.name,f.frames[2],"lifeline")
+        end
+        local result=lead.ui.snapshot().comms
+        assert(result.done and result.passed and #result.rows==3)
+        for i,f in ipairs(team) do
+            assert(result.rows[i].name==f.player.name and result.rows[i].ok)
+            assert(#f.commands==(visible and 1 or 0))
+            assert(f.ui.snapshot().needsCheck and not f.ui.snapshot().check)
+            assert(f.ui.snapshot().active=="Aldren")
+        end
+        lead.ui.act("run")
+        assert(not lead.ui.snapshot().comms and lead.ui.snapshot().check.count==1)
+    end)
+end
+
+test("a pending communication report cannot follow a player into a different UCS room",function()
+    local lead,peer=rotation("Group",nil,false,true)
+    lead.ui.act("testComms",lead.ui.snapshot().token)
+    peer.listener("Aldren",lead.frames[1],"lifeline")
+    message(lead,"test",nil,true)(peer)
+    peer.ui.act("sendTest",peer.ui.snapshot().comms.id)
+    assert(#peer.frames==1 and #peer.commands==1)
+    assert(peer.ui.sync("ucsAudience","Named",{name="OtherHealers",enabled=true}))
+    peer.step(1500)
+    peer.step(35000)
+    assert(peer.selected=="OtherHealers" and not peer.ui.snapshot().comms)
+    assert(#peer.frames==1 and #peer.commands==1)
+end)
+
+test("an unseen player notification fails a round even when the hidden link is healthy",function()
+    local lead,peer,backup=rotation("Group",nil,true,true)
+    lead.ui.act("testComms",lead.ui.snapshot().token)
+    local id=lead.ui.snapshot().comms.id
+    for _,f in ipairs({lead,peer,backup}) do
+        if f~=lead then f.ui.act("sendTest",id) end
+        for _,to in ipairs({lead,peer,backup}) do
+            if f~=to then
+                to.listener(f.player.name,f.frames[1],"lifeline")
+                -- Only the druid misses the other cleric's group notification.
+                if f~=peer or to~=backup then message(f,"test",nil,true)(to) end
+            end
+        end
+    end
+    for _,f in ipairs({peer,backup}) do
+        f.step(1500)
+        f.step(28600)
+        assert(#f.frames==2 and #f.commands==1)
+        lead.listener(f.player.name,f.frames[2],"lifeline")
+    end
+    lead.step(35500)
+    local result=lead.ui.snapshot().comms
+    assert(result.done and not result.passed and result.rows[1].ok and result.rows[2].ok)
+    assert(not result.rows[3].ok and result.rows[3].detail:find("Liora",1,true))
+    assert(lead.ui.snapshot().needsCheck and #lead.commands==1)
+end)
+
+for channel,prefix in pairs({Raid="/rsay ",Group="/gsay ",["@Cleric_Room"]="/1 "}) do
+    test("the opener bridges an assigned macro healer to the hidden chain on "..channel,function()
+        local lead,manual,third=rotation(channel,nil,true,true)
+        local c=lead.ui.snapshot().config
+        c.order,c.backup,c.manual="Aldren, Liora, Mira","","Liora"
+        for _,f in ipairs({lead,third}) do assert(f.ui.act("save",c)) end
+        local macros=lead.ui.snapshot().macros.Liora
+        assert(macros.ready==prefix.."LL 2 Ready on Thorne")
+        assert(macros.decline==prefix.."LL 2 Not ready on Thorne")
+        assert(macros.heal==prefix.."LL 2 CH on Thorne - Mira next")
+        assert(macros.skip==prefix.."LL 2 Skip on Thorne - Mira next")
+        local function send(line,to,who)
+            -- The macro player types the generated line on the same named room.
+            manual.channelIndex=lead.channelIndex
+            message(manual,"manual",line,true)(to,who)
+        end
+        lead.ui.act("run")
+        local id=lead.ui.snapshot().check.id
+        assert(#lead.frames==1 and #lead.commands==1)
+        assert(lead.commands[1]:find(prefix.."Ready check on Thorne - ",1,true)==1)
+        message(lead,"check")(third)
+        checkAction(third,"reply",id,"Ready")(lead)
+        send(macros.ready,lead,"Mira")
+        assert(not lead.ui.snapshot().check.complete)
+        lead.ui.act("manualReady",id,"Liora")
+        assert(lead.ui.snapshot().check.complete)
+        lead.ui.act("manualReady",id,"Liora")
+        assert(not lead.ui.snapshot().check.complete)
+        send(macros.ready,lead)
+        assert(lead.ui.snapshot().check.complete)
+        send(macros.decline,lead)
+        assert(not lead.ui.snapshot().check.complete)
+        lead.ui.act("manualReady",id,"Liora")
+        assert(not lead.ui.snapshot().check.complete)
+        send(macros.ready,lead)
+        assert(lead.ui.snapshot().check.complete)
+        lead.ui.act("beginHeal",id,lead.ui.snapshot().token)
+        message(lead,"heal")(third)
+        assert(lead.ui.snapshot().active=="Liora" and third.ui.snapshot().active=="Liora")
+        local before,lines=#lead.frames,#lead.commands
+        send(macros.heal,third)
+        assert(not third.ui.snapshot().turn and #third.commands==0 and #third.frames==0)
+        send(macros.heal,lead)
+        assert(#lead.frames==before+1 and #lead.commands==lines)
+        local forwarded=lead.frames[#lead.frames]
+        assert(forwarded:find("C1 "..lead.ui.snapshot().tag.." Manual 2 ",1,true)==1)
+        third.listener("Liora",forwarded,"lifeline")
+        assert(not third.ui.snapshot().turn)
+        third.listener("Aldren",forwarded,"lifeline")
+        assert(third.ui.snapshot().turn and #third.commands==0)
+        send(macros.heal,lead)
+        assert(#lead.frames==before+1 and #lead.commands==lines)
+    end)
+end
+
+test("the first Lifeline client coordinates a manual opener's existing two-line guild hotkey",function()
+    local _,lead,third=rotation("Raid",nil,true,true)
+    local c=lead.ui.snapshot().config
+    c.order,c.backup,c.manual="Aldren, Liora, Mira","","Aldren"
+    for _,f in ipairs({lead,third}) do assert(f.ui.act("save",c)) end
+    lead.ui.act("run")
+    local id=assert(lead.ui.snapshot().check).id
+    message(lead,"check")(third)
+    checkAction(third,"reply",id,"Ready")(lead)
+    lead.ui.act("manualReady",id,"Aldren")
+    local pending=lead.ui.snapshot()
+    assert(pending.check.complete and pending.active=="Aldren" and not pending.turn)
+    local frames,lines=#lead.frames,#lead.commands
+    lead.ui.act("beginHeal",id,pending.token)
+    assert(lead.ui.snapshot().check.complete and #lead.frames==frames and #lead.commands==lines)
+    lead.ui.act("begin",id)
+    assert(#lead.commands==lines+1 and lead.commands[#lead.commands]=="/rsay Chain started - Aldren first on Thorne.")
+    message(lead,"begin")(third)
+    assert(lead.ui.snapshot().active=="Aldren" and third.ui.snapshot().active=="Aldren")
+    assert(lead.patterns.Lifeline5112incoming=="#1# channel 5112 #2# INC CH on #3#")
+    assert(lead.patterns.Lifeline5112successor=="#1# channel 5112 #2# you're next!! #3#")
+    local function inc(f)
+        f.events.Lifeline5112incoming("","Aldren","11111","Thorne 11111")
+    end
+    local function nextLine(f)
+        f.events.Lifeline5112successor("","Aldren","11111 Liora","11111")
+    end
+    frames,lines=#lead.frames,#lead.commands
+    inc(lead)
+    lead.step(15100)
+    nextLine(lead)
+    assert(not lead.ui.snapshot().turn and #lead.frames==frames)
+    inc(third)
+    nextLine(third)
+    assert(third.ui.snapshot().active=="Aldren" and #third.commands==0 and #third.frames==0)
+    inc(lead)
+    assert(not lead.ui.snapshot().turn and #lead.frames==frames)
+    lead.step(10000)
+    nextLine(lead)
+    nextLine(lead)
+    assert(lead.ui.snapshot().turn and #lead.frames==frames+1 and #lead.commands==lines)
+    third.listener("Liora",lead.frames[#lead.frames],"lifeline")
+    assert(third.ui.snapshot().active=="Liora" and #third.commands==0)
+end)
+
+test("losing UCS never falls back to a visible ready vote or a second cast",function()
+    local lead,peer=rotation("Group",nil,false,true)
+    lead.ucs="offline"
+    lead.ui.act("run")
+    assert(not lead.ui.snapshot().check and #lead.commands==0 and #lead.frames==0)
+    lead.ucs="ready"
+    local request=checkAction(lead,"run")
+    request(peer)
+    local id=lead.ui.snapshot().check.id
+    peer.refused=true
+    peer.ui.act("reply",id,"Ready")
+    assert(not peer.ui.snapshot().check.response and #peer.commands==0 and #peer.frames==0)
+    peer.refused=false
+    checkAction(peer,"reply",id,"Ready")(lead)
+    local token=lead.ui.snapshot().token
+    lead.ucs="offline"
+    lead.ui.act("beginHeal",id,token)
+    assert(lead.ui.snapshot().check.complete and #lead.commands==0 and #lead.frames==0)
+    lead.ucs,lead.refused="ready",true
+    lead.ui.act("beginHeal",id,token)
+    local state=lead.ui.snapshot()
+    assert(state.canResend and not state.turn and #lead.frames==0)
+    assert(#lead.commands==2 and lead.commands[2]=="/cast 4")
+    lead.refused=false
+    lead.ui.act("resend",state.resendId)
+    assert(#lead.frames==1 and #lead.commands==3)
+    assert(lead.commands[3]=="/gsay Healing Thorne - Liora next in 3.0s")
+    message(lead,"heal")(peer)
+    assert(peer.ui.snapshot().turn and #peer.commands==0)
+end)
+
+test("changing the auto-raid leader blocks an opening heal even before the host refresh",function()
+    local lead,peer=rotation("Group",nil,false,true)
+    local id=readyCheck(lead,peer)
+    -- The group is still reachable and UCS still reports ready for the old audience.
+    lead.leader=2
+    lead.ui.act("beginHeal",id,lead.ui.snapshot().token)
+    assert(#lead.commands==0 and #lead.frames==0)
+    lead.step(500)
+    assert(not lead.ui.snapshot().check and lead.ui.snapshot().mode=="Stopped")
+end)
 
 for _,channel in ipairs({"Raid","Group","@Cleric_Room","Hidden UCS"}) do
     test("Start and Cast plus manual resend recover a dropped opener via "..channel,function()
@@ -831,25 +1140,27 @@ test("retracting a ready vote on reset blocks both launch actions",function()
     assert(#lead.commands==0 and not peer.ui.snapshot().check)
 end)
 
-test("switching rooms, changing raid leaders or zoning never sends a vote to the new audience",function()
-    for _,change in ipairs({"room","leader","zone"}) do
-        local lead,peer=rotation("Hidden UCS")
-        local id=readyCheck(lead,peer)
-        local previous=peer.selected
-        if change=="room" then
-            assert(peer.ui.sync("ucsAudience","Named",{name="DifferentTeam",enabled=true}))
-        elseif change=="leader" then
-            peer.leader=2
-        else
-            peer.player.zone_id=8
+for _,channel in ipairs({"Hidden UCS","Group"}) do
+    test("switching rooms, raid leaders or zones never forwards old votes via "..channel,function()
+        for _,change in ipairs({"room","leader","zone"}) do
+            local lead,peer=rotation(channel,nil,false,channel~="Hidden UCS")
+            local id=readyCheck(lead,peer)
+            local previous=peer.selected
+            if change=="room" then
+                assert(peer.ui.sync("ucsAudience","Named",{name="DifferentTeam",enabled=true}))
+            elseif change=="leader" then
+                peer.leader=2
+            else
+                peer.player.zone_id=8
+            end
+            peer.step(500)
+            if change~="zone" then assert(peer.selected~=previous) end
+            assert(peer.ui.snapshot().mode=="Stopped" and not peer.ui.snapshot().check)
+            peer.ui.act("reply",id,"Not ready")
+            assert(#peer.frames==0 and #peer.commands==0,change)
         end
-        peer.step(500)
-        if change~="zone" then assert(peer.selected~=previous) end
-        assert(peer.ui.snapshot().mode=="Stopped" and not peer.ui.snapshot().check)
-        peer.ui.act("reply",id,"Not ready")
-        assert(#peer.frames==0 and #peer.commands==0,change)
-    end
-end)
+    end)
+end
 
 test("a backup can accept a different gem and cover the opener over a live quiet mirror",function()
     local lead,peer,backup=clientFixture("Aldren"),clientFixture("Liora"),clientFixture("Mira")

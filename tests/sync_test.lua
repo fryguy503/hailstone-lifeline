@@ -530,6 +530,183 @@ test("preset checksums, canonical fields, name bounds and envelope type are veri
     assert(peer.notices==1 and peer.view().presetOffer)
 end)
 
+local function withUcs(me,c)
+    local h=client(me,c)
+    h.ucsAudience,h.ucsScope,h.frames="LocalRoom",me.."Scope",{}
+    function h.ucsStatus() return h.offline and "offline" or "ready" end
+    function h.sendUcs(frame)
+        assert(#frame<=180 and not frame:find("LocalRoom") and not frame:find("Scope") and not frame:find("Private"))
+        if h.offline then return false end
+        h.frames[#h.frames+1]=frame
+        return true
+    end
+    function h.flush(peer)
+        local n=h.view().queued
+        assert(n>0)
+        for _=1,n do
+            h.ms=h.ms+1300
+            h.sync.pulse()
+            peer.receive(me,engine.hidden,h.frames[#h.frames])
+        end
+        assert(#h.out==0 and #peer.out==0 and h.view().queued==0)
+    end
+    return h
+end
+
+test("split hotkeys require UCS, preserve the visible channel and always follow after acceptance",function()
+    for _,channel in ipairs({"Raid","Group","@Heal_Team"}) do
+        local c=plan()
+        c.channel=channel
+        local legacy=client("Liora",c)
+        local data=share(legacy,"Raid")[1]:match("1/1 (.+)$")
+        assert(select(2,data:gsub("|",""))==14)
+        c.internal=true
+        local lead,peer=withUcs("Liora",c),withUcs("Mira")
+        local id=lead.view().id
+        assert(id==engine.tag(data.."|UCS") and id~=legacy.view().id)
+        for _,route in ipairs({"Raid","Group","Tells","/1 Heals"}) do
+            assert(not lead.act("send",route,id) and lead.view().queued==0)
+        end
+        lead.offline=true
+        assert(not lead.act("send",engine.hidden,id))
+        lead.offline=false
+        assert(lead.act("send",engine.hidden,id))
+        lead.flush(peer)
+        local o=assert(peer.view().offer)
+        assert(o.config.internal and o.config.channel==channel and #peer.frames==0 and not peer.saved)
+        peer.offline=true
+        assert(not peer.act("accept",o.ticket) and not peer.saved and #peer.out==0)
+        peer.offline=false
+        assert(peer.act("accept",o.ticket,{follow=false}) and peer.saved.follow)
+        assert(peer.saved.internal and peer.saved.channel==channel and peer.view().id==id)
+        assert(peer.ucsAudience=="LocalRoom" and #peer.frames==1 and #peer.out==0)
+        lead.receive("Mira","Tells",(peer.frames[1]:gsub("^SY1 ","[LL SY1] ")))
+        assert(lead.row("Mira").status=="Pending")
+        lead.receive("Mira",engine.hidden,peer.frames[1])
+        assert(lead.row("Mira").status=="Accepted")
+        assert(peer.act("ready",o.ticket) and #peer.frames==2 and #peer.out==0)
+        lead.receive("Mira",engine.hidden,peer.frames[2])
+        assert(lead.row("Mira").status=="Ready")
+        local token=peer.state.snapshot().token
+        peer.ucsScope="newRoom"
+        peer.sync.ucsChanged()
+        assert(peer.state.mode=="Stopped" and peer.state.snapshot().token~=token)
+        assert(not peer.view().accepted and not peer.act("ready",o.ticket) and #peer.frames==2)
+        lead.sync.ucsChanged()
+        assert(lead.row("Mira").status=="Unsent")
+    end
+end)
+
+test("ordinary hidden-only plans keep their 15 fields and their local follow choice",function()
+    local c=plan()
+    c.channel,c.internal=engine.hidden,false
+    local lead,peer=withUcs("Liora",c),withUcs("Mira")
+    assert(lead.act("send",engine.hidden,lead.view().id))
+    lead.flush(peer)
+    assert(select(2,lead.frames[1]:gsub("|",""))==14)
+    local o=assert(peer.view().offer)
+    assert(not o.config.internal and o.config.channel==engine.hidden)
+    assert(peer.act("accept",o.ticket,false) and not peer.saved.follow and not peer.saved.internal)
+end)
+
+test("only the exact split marker is valid and visible copies cannot trigger a proposal",function()
+    local peer=withUcs("Mira")
+    local legacy=client("Liora",plan())
+    local data=share(legacy,"Raid")[1]:match("1/1 (.+)$")
+    for _,suffix in ipairs({"|ucs","|1","|","|UCS|","|UCS|UCS"}) do
+        local payload=data..suffix
+        peer.receive("Liora",engine.hidden,("SY1 P 1 %s 1/1 %s"):format(engine.tag(payload),payload))
+    end
+    local split=data.."|UCS"
+    local packet=("[LL SY1] P Liora 2 %s 1/1 %s"):format(engine.tag(split),split)
+    peer.receive("Liora","Raid",packet)
+    assert(not peer.view().offer and not peer.view().presetOffer and peer.notices==0)
+    peer.receive("Liora",engine.hidden,("SY1 P 2 %s 1/1 %s"):format(engine.tag(split),split))
+    assert(peer.view().offer and peer.notices==1)
+    peer.sync.ucsChanged()
+    assert(not peer.view().offer and not peer.state.inbox and #peer.frames==0 and #peer.out==0)
+end)
+
+test("manual slots stay in order but get no offers and do not count toward team readiness",function()
+    local c=plan()
+    c.internal=true
+    local lead,mira,tamsin=withUcs("Liora",c),withUcs("mira"),withUcs("Tamsin")
+    local first=lead.view().id
+    assert(lead.act("send",engine.hidden,first))
+    lead.flush(mira)
+    tamsin.receive("Liora",engine.hidden,lead.frames[1])
+    local previous=mira.view().offer.ticket
+    assert(mira.act("accept",previous) and tamsin.view().offer)
+    c.manual="Mira, Tamsin"
+    assert(lead.state.act("save",c))
+    local v=lead.view()
+    assert(v.id~=first and v.recipients==2 and #v.rows==5)
+    assert(v.rows[1].next=="Mira" and v.rows[2].next=="Aldren" and v.rows[3].next=="Tamsin")
+    assert(v.rows[2].manual and v.rows[2].status=="Manual" and v.rows[4].status=="Manual")
+    assert(lead.act("send",engine.hidden,v.id))
+    lead.flush(mira)
+    local frame=lead.frames[#lead.frames]
+    tamsin.receive("Liora",engine.hidden,frame)
+    assert(not mira.view().offer and not mira.view().accepted and not mira.act("ready",previous))
+    assert(not tamsin.view().offer and mira.notices==1 and tamsin.notices==1)
+    assert(#mira.frames==1 and #tamsin.frames==0 and mira.saves==1 and tamsin.saves==0)
+    local ready=0
+    function lead.state.alert(kind) if kind=="ready" then ready=ready+1 end end
+    for _,who in ipairs({"Aldren","Brom"}) do
+        local peer=withUcs(who)
+        peer.receive("Liora",engine.hidden,frame)
+        local o=assert(peer.view().offer)
+        assert(o.config.manual==c.manual and o.config.order==c.order)
+        assert(peer.act("accept",o.ticket) and peer.view().id==v.id)
+        assert(peer.act("ready",o.ticket) and ready==0)
+        lead.receive("Mira",engine.hidden,peer.frames[2])
+        assert(ready==0 and lead.row("Mira").status=="Manual")
+        lead.receive(who,engine.hidden,peer.frames[2])
+        assert(lead.row(who).status=="Ready")
+    end
+    assert(ready==1 and #lead.out==0)
+end)
+
+test("paired manual first slots do not hide other lanes or change healer numbers",function()
+    local c=plan("Paired CCH")
+    c.internal,c.manual=true,"Liora, Mira"
+    local lead,peer=withUcs("Aldren",c),withUcs("Tamsin")
+    assert(lead.view().recipients==2 and lead.row("Liora").status=="Manual" and lead.row("Mira").status=="Manual")
+    assert(lead.row("Aldren").role=="A2" and lead.row("Aldren").next=="Liora")
+    assert(lead.act("send",engine.hidden,lead.view().id))
+    lead.flush(peer)
+    local o=assert(peer.view().offer)
+    assert(o.slot.role=="B2" and o.slot.next=="Mira" and o.config.manual==c.manual)
+    assert(peer.act("accept",o.ticket) and peer.view().id==lead.view().id)
+end)
+
+test("split preset copies use UCS, retain the selected chat route and expire on audience changes",function()
+    local c=longPlan()
+    c.channel,c.internal,c.manual="@Heal_Team",true,"Aldren, Tamsin"
+    local lead,peer=withUcs("Liora"),withUcs("Mira")
+    assert(lead.library.action("create",title,c).ok)
+    local review=assert(lead.act("previewPreset",title))
+    assert(review.config.internal and review.config.channel==c.channel)
+    review.recipient="Mira"
+    assert(not lead.act("sendPreset","Tells",review) and not lead.act("sendPreset","Raid",review))
+    assert(lead.act("sendPreset",engine.hidden,review) and lead.view().queued>1)
+    lead.flush(peer)
+    local o=assert(peer.view().presetOffer)
+    peer.ucsScope="Different"
+    peer.sync.ucsChanged()
+    assert(not peer.view().presetOffer and not peer.act("importPreset",o.ticket,title))
+    assert(lead.act("sendPreset",engine.hidden,review))
+    lead.flush(peer)
+    local fresh=assert(peer.view().presetOffer)
+    assert(fresh.ticket~=o.ticket and peer.act("importPreset",fresh.ticket,title))
+    local saved=makeLibrary(engine,peer).action("load",title).config
+    assert(saved.channel==c.channel and saved.internal and saved.follow and saved.manual==c.manual)
+    assert(not peer.saved and not peer.state.snapshot().configured and #peer.frames==0 and #peer.out==0)
+    assert(lead.act("sendPreset",engine.hidden,review))
+    lead.sync.ucsChanged()
+    assert(lead.view().queued==0)
+end)
+
 test("Modern preset sharing requires fresh confirmation and an explicit inbox save",function()
     local lead,peer=client("Liora"),client("Outside")
     assert(lead.library.action("create","A different plan",plan()).ok)
@@ -543,7 +720,7 @@ test("Modern preset sharing requires fresh confirmation and an explicit inbox sa
         local factory=assert(loadfile("lifeline/ui/modern/lib/sharing.lua","t",
             setmetatable({ui=ui},{__index=_G})))()
         local render=factory({
-            at=noop,text=noop,combo=function(id,current) return inputs[id] or current end,
+            at=noop,text=noop,fit=function(value) return value end,combo=function(id,current) return inputs[id] or current end,
             button=function(label,_,_,disabled)
                 if disabled then return end
                 shown[label]=true

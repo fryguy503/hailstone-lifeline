@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0
+
+Update the Lifeline players together, including the backup. See the [player FAQ](FAQ.md) and [visual guide (PDF)](https://github.com/fryguy503/hailstone-lifeline/releases/download/v0.8.0/Lifeline-0.8.0-Visual-Guide.pdf).
+
+- **Internal → Hidden UCS** carries ready checks, replies, timing, coverage and status. Choose **Visible calls → Raid**, **Group** or a joined channel for readable announcements without turn codes. Choose **Off** for UCS only. Existing plans retain their previous routes. Save and distribute an updated plan to switch.
+- **Test comms** checks each Lifeline client against every other client in its lane, including the assigned backup. Each teammate presses **Send test**. The opener sees which listener missed a UCS signal or visible call. Testing is optional and separate from readiness.
+- Flag healers under **Manual names** to keep their original slots, even slot 1. The first Lifeline healer runs the check and can confirm a manual player’s direct reply. A **Not ready** answer blocks launch until the player changes it. With a manual first slot, use **Start chain**.
+- **Assignments** shows one-line handoffs, two-line guild calls, skips and ready replies. The opener checks the speaker, slot, channel, tank and next healer before relaying a handoff. The second guild line must arrive within 15 seconds.
+- Plans and presets that separate the two channels share through Hidden UCS. Manual players keep their place in the rotation and are excluded from hotkey distribution and client test counts.
+
 ## 0.7.0
 
 Update the whole rotation together, including the backup. Shared calls now carry a pull and turn code. See the [player FAQ](FAQ.md) and [visual guide to all six chain styles (PDF)](https://github.com/fryguy503/hailstone-lifeline/releases/download/v0.7.0/Lifeline-0.7.0-Visual-Guide.pdf).

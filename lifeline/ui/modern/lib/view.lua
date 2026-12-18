@@ -65,7 +65,25 @@ local function status(p,s,who,width)
     local check=s.check
     if check and check.owner then
         local response=check.replies[who] or "--"
+        if s.manual and s.manual[who] and response~="Not ready" then
+            local confirmed=response=="Ready"
+            if button((confirmed and "Undo ready" or "Confirm").."##manual"..who,100,confirmed and "blue" or "main") then
+                p.act("manualReady",check.id,who)
+            end
+            if ui.IsItemHovered() then
+                ui.SetTooltip(confirmed and "Withdraw this manual confirmation."
+                    or "Confirm only after "..who.." tells you they are ready.")
+            end
+            return
+        end
         text(response=="Ready" and green or response=="Not ready" and gold or dim,response)
+        if response=="Not ready" and s.manual and s.manual[who] and ui.IsItemHovered() then
+            ui.SetTooltip("Wait for "..who.." to send Ready, or start a new check.")
+        end
+        return
+    end
+    if s.manual and s.manual[who] then
+        text(violet,"By macro")
         return
     end
     local current = s.status[who] or "Ready"
@@ -97,7 +115,7 @@ live,resetLive,compactState,compactControls=dofile("lib/live.lua")({
     blue=blue,pale=pale,dim=dim,green=green,gold=gold,violet=violet
 })
 local sharing=dofile("lib/sharing.lua")({
-    button=button,text=text,at=at,combo=combo,social=social,openLive=openLive,
+    button=button,text=text,at=at,combo=combo,fit=fit,social=social,openLive=openLive,
     blue=blue,pale=pale,dim=dim,green=green,gold=gold,violet=violet
 })
 local function liveLabel(s)
@@ -110,12 +128,76 @@ local function liveHint(s)
     end
 end
 local function waiting(s) return s.mode=="Ready" or s.mode=="Standby" end
+local function usesUcs(s) return s.config.internal or s.config.channel=="Hidden UCS" end
+local function testEffect(s)
+    return s.config.internal and "Sends one test line to "..s.config.channel.." per player." or "Tests Hidden UCS only. No visible chat."
+end
+local function testButton(p,s)
+    if button("Test comms",104,"blue",s.ucs~="ready" or s.preview) then p.act("testComms",s.token) end
+    if ui.IsItemHovered() then ui.SetTooltip(testEffect(s).." The ready check is separate.") end
+end
+local function testActions(p,s)
+    local c=s.comms
+    if c.owner then
+        if button("Start",83,"main",s.blocked or s.ucs~="ready" or s.preview) then p.act("run") end
+        if ui.IsItemHovered() then ui.SetTooltip("End the test and start a separate ready check.") end
+        ui.SameLine()
+        if c.done and s.canTest then testButton(p,s) ui.SameLine() end
+    elseif not c.sent and not c.done then
+        if button("Send test",109,"main",s.ucs~="ready" or s.preview) then p.act("sendTest",c.id) end
+        if ui.IsItemHovered() then ui.SetTooltip(testEffect(s).." Your report goes over Hidden UCS.") end
+        ui.SameLine()
+    end
+    if button("Close test",100) then p.act("closeTest",c.id) end
+end
+local function testHeading(c)
+    if c.done then return c.passed and "Test passed" or "Test finished" end
+    return c.owner and "Testing comms" or c.sent and "Test sent" or "Test requested"
+end
+local function testReport(p,s)
+    local c=s.comms
+    text(c.passed and green or gold,testHeading(c))
+    at(160) text(pale,fit(c.summary,500))
+    if ui.IsItemHovered() then ui.SetTooltip(c.summary) end
+    if not c.done then at(688) text(gold,math.ceil(c.left).."s") end
+    text(dim,c.owner and (c.done and testEffect(s) or "Other Lifeline players press Send test once. Manual healers confirm separately.")
+        or "Requested by "..c.opener..". "..testEffect(s))
+    ui.Separator()
+    local dual=s.config.internal
+    local detail=dual and 394 or 274
+    text(blue,c.owner and "Listener" or "Sender")
+    at(146) text(blue,"Hidden UCS")
+    if dual then at(270) text(blue,"Visible") end
+    at(detail) text(blue,"Delivery details")
+    if ui.BeginChild("TestRows",0,179*scale,false) then
+        for _,row in ipairs(c.rows) do
+            local color=row.manual and violet or row.ok and green or c.done and gold or dim
+            text(row.manual and violet or pale,fit(row.name,132))
+            if ui.IsItemHovered() then ui.SetTooltip(row.name) end
+            at(146) text(color,row.manual and "Manual" or fit(row.internal or "--",112))
+            if dual then at(270) text(color,fit(row.visible or "--",112)) end
+            local reason=row.manual and "Check macro by hand" or row.detail or ""
+            at(detail) text(color,fit(reason,733-detail))
+            if ui.IsItemHovered() then ui.SetTooltip(reason) end
+        end
+    end
+    ui.EndChild()
+    ui.Separator()
+    testActions(p,s)
+    ui.SameLine()
+    text(dim,c.owner and "Start opens a separate ready check." or "This test never marks you ready.")
+end
 local function modeLabel(s)
     if s.mode=="Ready" then return s.needsCheck and "Listening" or "Waiting for call" end
     return s.mode
 end
+local function ownsCheck(s)
+    if s.opener then return s.opener:lower()==s.me:lower() end
+    return s.turn
+end
 local function checkHint(s)
-    if s.turn then return s.blocked and "Set your availability to Ready." or "Press Start to send a ready check." end
+    if usesUcs(s) and s.ucs~="ready" then return "Check Hidden UCS in Sync before starting." end
+    if ownsCheck(s) then return s.blocked and "Set your availability to Ready." or "Press Start to send a ready check." end
     if s.mode=="Paused" then return "Press Resume to receive ready checks." end
     if s.mode=="Stopped" then return "Press Ready to receive ready checks." end
     return "Wait for the opener's ready check."
@@ -136,7 +218,7 @@ local function checkCard(s,small)
     local summary=checkSummary(c)
     if small then
         local detail=c.owner and (c.complete and "All ready" or "Full shows replies") or c.opener
-        local quick=c.owner and s.timed
+        local quick=c.owner and s.timed and s.canStartCast~=false
         draw(x+12*scale,y+(quick and 27 or 35)*scale,pale,fit(summary.."    /    "..detail,324),15)
         if quick then draw(x+12*scale,y+44*scale,dim,"Start chain waits. Start & Cast heals now.",14) end
     else
@@ -146,8 +228,12 @@ local function checkCard(s,small)
             or "Check your assignment before replying."
         local detail=c.owner and (s.timed and "Start & Cast requests your first heal now." or "Use Call next to hand off. Heal separately.")
             or "To withdraw, choose Not ready or Reset."
+        if c.owner and s.manual and s.manual[s.order[1]] then
+            hint="You run the check. Use Start chain when ready."
+            detail=s.order[1].." takes the first turn manually."
+        end
         draw(x+12*scale,y+119*scale,pale,hint,15)
-        draw(x+12*scale,y+141*scale,dim,detail,15)
+        draw(x+12*scale,y+141*scale,dim,fit(detail,326),15)
     end
     local part=c.owner and c.count/c.total or c.response and 1 or 0
     if part>0 then ui.DrawRectFilled(x,y+h-5*scale,x+w*part,y+h,accent[1],accent[2],accent[3],1,2) end
@@ -161,9 +247,10 @@ end
 local function transport(p,s)
     local c=s.check
     if c and c.owner then
-        local locked=not c.complete or s.blocked
-        if button("Start chain",s.timed and 90 or 110,s.timed and "blue" or "main",locked) then p.act("begin",c.id) end
-        if s.timed then
+        local locked=not c.complete or s.blocked or usesUcs(s) and s.ucs~="ready"
+        local quick=s.timed and s.canStartCast~=false
+        if button("Start chain",quick and 90 or 110,quick and "blue" or "main",locked) then p.act("begin",c.id) end
+        if quick then
             ui.SameLine()
             if button("Start & Cast",104,"main",locked) then p.act("beginHeal",c.id,s.token) end
         end
@@ -172,8 +259,9 @@ local function transport(p,s)
     elseif c then replyButtons(p,c)
     else
         local started = s.mode == "Running" or s.mode == "Listening" or waiting(s)
-        local label = started and "Pause" or s.mode=="Paused" and "Resume" or s.canWait and "Ready" or "Start"
-        if button(label,76,s.needsCheck and label=="Start" and "main" or "blue",(s.blocked and not started) or s.mode=="Missed") then p.act("run") end
+        local label = s.needsCheck and ownsCheck(s) and "Start" or started and "Pause" or s.mode=="Paused" and "Resume" or s.canWait and "Ready" or "Start"
+        local noLink=s.needsCheck and label=="Start" and usesUcs(s) and s.ucs~="ready"
+        if button(label,76,s.needsCheck and label=="Start" and "main" or "blue",noLink or (s.blocked and not started) or s.mode=="Missed") then p.act("run") end
         if s.needsCheck and label=="Start" and ui.IsItemHovered() then ui.SetTooltip("Ask everyone to confirm readiness within 60 seconds.") end
     end
     ui.SameLine()
@@ -252,9 +340,9 @@ local function timer(s)
         draw(x+12*scale,y+35*scale,gold,fit("Awaiting "..s.config.backup.."    /    "..math.ceil(request.left).."s",235),14)
     elseif idle then
         draw(x+12*scale,y+7*scale,accent,modeLabel(s),21)
-        local detail=s.needsCheck and checkHint(s)
+        local detail=s.canTest and s.ucs=="ready" and testEffect(s) or s.needsCheck and checkHint(s)
             or "Current   "..s.active.."     /     Next   "..s.next
-        draw(x+12*scale,y+35*scale,dim,detail,14)
+        draw(x+12*scale,y+35*scale,dim,fit(detail,324),14)
     else
         local label = s.blocked and "Unavailable" or s.chain and s.mode or s.config.style
         local title = s.chain and s.active..(s.turn and "  (You)" or "") or target(s)
@@ -311,15 +399,16 @@ local function dial(s)
         centered(s.blocked and "Unavailable" or s.mode,14,-27,accent)
         centered(s.timed and ("%.1fs"):format(math.ceil(s.left/100)/10) or "Call",32,-8,pale)
     end
-    local label=asked and "COVER REQUEST" or cover and "COVER NOW" or s.needsCheck and "OPENER" or s.turn and "YOUR TURN" or "CURRENT"
+    local manualFirst=s.needsCheck and s.manual and s.manual[s.order[1]]
+    local label=asked and "COVER REQUEST" or cover and "COVER NOW" or manualFirst and "CHECK LEAD" or s.needsCheck and "OPENER" or s.turn and "YOUR TURN" or "CURRENT"
     draw(x+185*scale,y+22*scale,(asked or cover) and gold or dim,label,(asked or cover) and 18 or 13)
-    draw(x+185*scale,y+43*scale,pale,(asked or cover) and s.tank or s.active,22)
-    draw(x+185*scale,y+84*scale,dim,asked and "COVER FOR" or "UP NEXT",13)
-    draw(x+185*scale,y+103*scale,blue,asked and s.scheduled or s.next,20)
+    draw(x+185*scale,y+43*scale,pale,(asked or cover) and s.tank or manualFirst and s.opener or s.active,22)
+    draw(x+185*scale,y+84*scale,dim,asked and "COVER FOR" or manualFirst and "FIRST HEAL" or "UP NEXT",13)
+    draw(x+185*scale,y+103*scale,blue,asked and s.scheduled or manualFirst and s.order[1] or s.next,20)
     ui.Dummy(w,176*scale)
 end
 local function compact(p,s,controls)
-    local urgent=s.check or s.pendingCover or (s.covering and s.turn)
+    local urgent=s.check or s.comms or s.pendingCover or (s.covering and s.turn)
     local pending=not urgent and (s.inbox or s.presetInbox)
     if button(pending and "Sync!" or "Full",55,"blue") then
         if urgent then change("Chain") end
@@ -340,13 +429,27 @@ local function compact(p,s,controls)
         text(s.liveActive and not s.liveObserver and gold or blue,fit("/ "..target(s),101))
         if ui.IsItemHovered() then ui.SetTooltip(target(s)) end
     end
+    if s.comms then
+        local c=s.comms
+        ui.Separator()
+        text(c.passed and green or gold,testHeading(c))
+        if not c.done then at(298) text(dim,math.ceil(c.left).."s") end
+        text(pale,fit(c.summary,340))
+        if ui.IsItemHovered() then ui.SetTooltip(c.summary) end
+        text(dim,fit(c.owner and "Open Full for each listener's report." or testEffect(s),340))
+        testActions(p,s)
+        text(dim,c.owner and "Start opens the ready check." or "This test never marks you ready.")
+        if controls then compactControls(p,s,controls,scale) end
+        return
+    end
     timer(s)
     actions(p,s)
     if s.chain then
         transport(p,s)
         if not s.check then
             ui.SameLine()
-            if s.canResend then resend(p,s)
+            if s.canTest then testButton(p,s)
+            elseif s.canResend then resend(p,s)
             elseif s.sharedStatus then text(dim,s.covering and fit("For "..s.scheduled,82) or "My status")
             else text(dim,s.covering and "For "..s.scheduled or "Backup  "..(s.config.backup ~= "" and s.config.backup or "None")) end
             if s.sharedStatus then
@@ -382,9 +485,12 @@ local function roster(p,s)
             if button(tostring(i).."##jump"..i,27,who==s.active and "blue" or nil,s.needsCheck) then p.act("jump",i) end
             if ui.IsItemHovered() then ui.SetTooltip("Reset the chain to "..who.." without casting") end
             at(37)
-            text(who == s.active and blue or pale,who)
+            local manual=s.manual and s.manual[who]
+            text(manual and violet or who == s.active and blue or pale,fit(who,93))
+            if ui.IsItemHovered() then ui.SetTooltip(who..(manual and "   /   Manual macro" or "")) end
             at(135)
-            if mana >= 0 and entry.present then
+            if manual then text(violet,"Manual")
+            elseif mana >= 0 and entry.present then
                 local bx,by = ui.GetCursorScreenPos()
                 ui.DrawRectFilled(bx,by+19*scale,bx+52*scale,by+22*scale,0.04,0.07,0.1,1,2)
                 ui.DrawRectFilled(bx,by+19*scale,bx+52*scale*mana/100,by+22*scale,0.32,0.59,1,1,2)
@@ -413,8 +519,12 @@ local function overview(p,s)
     local following=s.liveActive and not s.liveObserver
     at(210) text(following and gold or blue,fit((following and "Live   " or "Target   ")..target(s),199))
     if ui.IsItemHovered() then ui.SetTooltip(target(s)) end
-    at(420) text(dim,c.channel.."   /   "..(c.channel=="Hidden UCS" and s.ucsAudience or s.chain and c.preset or c.style))
+    local channels=usesUcs(s) and ("Hidden UCS   "..s.ucs.."   /   Visible   "..(c.internal and c.channel or "Off"))
+        or c.channel.."   /   "..(s.chain and c.preset or c.style)
+    at(420) text(usesUcs(s) and s.ucs~="ready" and gold or dim,fit(channels,333))
+    if ui.IsItemHovered() then ui.SetTooltip(channels..(usesUcs(s) and "   /   "..(s.ucsAudience or "") or "")) end
     ui.Separator()
+    if s.comms then return testReport(p,s) end
     if s.chain then
         ui.BeginGroup()
         roster(p,s)
@@ -429,7 +539,8 @@ local function overview(p,s)
         transport(p,s)
         if not s.check then
             ui.SameLine()
-            if s.canResend then resend(p,s)
+            if s.canTest then testButton(p,s)
+            elseif s.canResend then resend(p,s)
             else text(dim,c.follow and c.channel~="Silent" and "Follow calls on" or "Local timing") end
         end
         local request=s.pendingCover
@@ -437,6 +548,7 @@ local function overview(p,s)
             text(gold,request.mine and fit("Requested by "..request.by..". Accept, then heal manually.",351)
                 or fit(("Awaiting %s    /    %ds    /    %s keeps the turn"):format(s.config.backup,math.ceil(request.left),s.scheduled),351))
         elseif s.check then text(dim,s.check.owner and "Recheck clears replies and asks again." or "You can change your reply during this check.")
+        elseif s.canTest and s.ucs=="ready" then text(dim,fit("Test comms   /   "..testEffect(s),353))
         elseif s.needsCheck then text(gold,checkHint(s))
         elseif s.covering then text(violet,s.active.." covers "..s.scheduled)
         elseif s.mode=="Ready" then text(green,s.sharedStatus and "Ready confirmed. Waiting for the first call."
@@ -475,11 +587,33 @@ local setup=dofile("lib/setup.lua")({
         requested,presetName="Presets",name
     end
 })
+local macroRows={{"heal","Handoff"},{"incoming","Guild line 1"},{"next","Guild line 2"},
+    {"skip","Skip"},{"ready","Ready"},{"decline","Not ready"}}
 local function assignments(p,s)
     local c = s.config
     text(blue,"TANK TEAM")
     ui.TextWrapped(s.chain and (c.target..(c.second~="" and " + "..c.second or "").."   /   "..c.order) or target(s).."   /   "..s.me)
     if s.chain then text(violet,"Backup    "..(c.backup ~= "" and c.backup or "Unassigned")) end
+    if s.macros and (c.manual or "")~="" then
+        ui.Separator()
+        text(violet,"MANUAL MACROS")
+        text(dim,"Use Handoff or both guild lines in order. The healer casts separately. Use the other calls individually.")
+        if c.channel:sub(1,1)=="@" then text(gold,"Each player must use their own /number for "..c.channel..". Check /list.") end
+        for who in c.manual:gmatch("[^,%s]+") do
+            local lines=s.macros[who]
+            if lines then
+                text(pale,who)
+                for _,row in ipairs(macroRows) do
+                    local line=lines[row[1]]
+                    if line then
+                        text(dim,row[2])
+                        at(110) text(blue,fit(line,631))
+                        if ui.IsItemHovered() then ui.SetTooltip(line) end
+                    end
+                end
+            end
+        end
+    end
     ui.Separator()
     text(blue,"GROUP HEALERS")
     ui.TextWrapped(c.groups ~= "" and c.groups or "No groups assigned")
@@ -639,7 +773,11 @@ local function full(p,s,api)
     ui.EndChild()
     ui.Separator()
     local offer=s.presetInbox and ("Preset from "..s.presetInbox) or s.inbox and ("Hotkeys from "..s.inbox)
-    if s.check and page~="Chain" then
+    if s.comms and page~="Chain" then
+        text(s.comms.passed and green or gold,fit(testHeading(s.comms).."   /   "..s.comms.summary,530))
+        at(555)
+        if button("Review on Chain",174,"blue") then change("Chain") end
+    elseif s.check and page~="Chain" then
         local c=s.check
         text(gold,("READY CHECK    /    %s    /    %ds    /    %s"):format(c.opener,math.ceil(c.left),checkSummary(c)))
         at(535)
