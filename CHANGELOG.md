@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.2
+
+- Lifeline remembers whether you left the window open or closed for each character on each server. You can close it before saving a plan and reopen it with `/lifeline`.
+
 ## 0.5.1
 
 Hidden UCS and live raid adjustments require working UCS and a Hailstone build with [per-add-on channels](https://github.com/projecthailstone/hailstone-client/pull/472). On clients without that API, use tells, group, raid or a joined channel for sharing. Every cast requires a player press.

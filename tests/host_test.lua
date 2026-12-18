@@ -146,6 +146,55 @@ local function clientFixture(name)
     return f
 end
 
+test("window visibility survives logins without a plan and stays local to each character and server", function()
+    local f = clientFixture()
+    f.start()
+    assert(f.ui.snapshot().visible and not f.file)
+    f.ui.act("close")
+    assert(not f.ui.snapshot().visible)
+    f.start()
+    assert(not f.ui.snapshot().visible and not f.host.load())
+    f.player.name = "Mira"
+    f.start()
+    assert(f.ui.snapshot().visible)
+    f.player.name, f.login = "Liora", "Other"
+    f.start()
+    assert(f.ui.snapshot().visible)
+    f.login = nil
+    f.start()
+    assert(not f.ui.snapshot().visible)
+    for _,verb in ipairs({"", "full", "compact", "sync", "alerts"}) do
+        f.command(verb)
+        assert(f.ui.snapshot().visible)
+        f.start()
+        assert(f.ui.snapshot().visible)
+        f.command()
+        f.start()
+        assert(not f.ui.snapshot().visible)
+    end
+end)
+
+test("window changes leave the plan alone and failed saves do not trap the window", function()
+    local f = clientFixture()
+    f.start()
+    local c = engine.defaults("Liora")
+    c.target,c.order = "Thorne","Liora, Aldren"
+    assert(f.ui.act("save",c))
+    f.ui.act("close")
+    f.player.zone_id = 9
+    f.step(500)
+    assert(not f.ui.snapshot().visible)
+    f.writeError = true
+    f.command("full")
+    assert(f.ui.snapshot().visible and f.ui.snapshot().configured)
+    f.writeError = false
+    f.start()
+    assert(not f.ui.snapshot().visible and f.host.load().target=="Thorne")
+    f.data.visible = "false"
+    f.start()
+    assert(f.ui.snapshot().visible)
+end)
+
 test("identity and spell checks run before targeting", function()
     for _, change in ipairs({
         {name="Mira"}, {spawn_id=0}, {in_zone=false}, {cur_hp=0}, {casting_spell_id=72}

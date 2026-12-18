@@ -595,3 +595,12 @@ draw("Accept plan")
 assert(latest("accept").live==true)
 assert(calls==5 and casts==1 and #frames==2 and state.snapshot().token==original.token)
 print("Modern distribution uses quiet UCS by default and exposes independent live consent on each offer")
+
+local savedVisibility
+function host.saveWindow(visible) savedVisibility=visible return true end
+ui.Begin=function() return true,false end
+draw()
+assert(savedVisibility==false and not state.snapshot().visible)
+ui.Begin=function() error("Closed window was drawn") end
+draw()
+print("Modern close button saves the hidden state")

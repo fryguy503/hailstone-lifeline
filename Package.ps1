@@ -9,7 +9,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if ([bool]$Signer -ne [bool]$SigningKey) { throw 'Provide both Signer and SigningKey, or neither.' }
-$version = '0.5.1'
+$version = '0.5.2'
 $out = if ($Signer) { Join-Path $PSScriptRoot "release/v$version" } else { Join-Path $PSScriptRoot "release/unsigned" }
 $url = "https://github.com/fryguy503/hailstone-lifeline/releases"
 $tool = git -C $ClientSource show "${Revision}:tools/make_addon.py"

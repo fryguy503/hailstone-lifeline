@@ -14,10 +14,29 @@ return function(mq, client, engine)
     end
     local profileId=profile(server)
     local ucsFile = mq.configDir .. "/ucs-" .. profileId .. "-" .. suffix
+    local windowFile = mq.configDir .. "/window-" .. profileId .. "-" .. suffix
+    local function sameWorld()
+        local current=client.server() or {}
+        return world~="" and (current.world or current.name)==world and profile(current)==profileId
+    end
 
     function host.present()
         local p = client.player()
         return p and p.in_zone and p.spawn_id > 0 and p.name == host.me and p or nil
+    end
+
+    -- Visibility belongs to this character even before a plan has been saved.
+    function host.loadWindow()
+        if world == "" then return true end
+        local ok, data = pcall(dofile,windowFile)
+        if ok and type(data) == "table" and data.character == host.me and data.world == world then
+            return data.visible ~= false
+        end
+        return true
+    end
+    function host.saveWindow(visible)
+        if not host.present() or not sameWorld() then return false end
+        return pcall(mq.pickle,windowFile,{character=host.me, world=world, visible=visible})
     end
 
     function host.load()
@@ -104,10 +123,6 @@ return function(mq, client, engine)
     local function ucsSupported()
         return type(client.ucs_status)=="function" and type(client.ucs_subscribe)=="function"
             and type(client.ucs_send)=="function"
-    end
-    local function sameWorld()
-        local current=client.server() or {}
-        return world~="" and (current.world or current.name)==world and profile(current)==profileId
     end
     host.ucsCustom=type(client.ucs_channel)=="function"
     local function raidLeader(raid)

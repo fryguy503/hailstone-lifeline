@@ -126,7 +126,7 @@ function M.adjusted(base,target,second,delay)
 end
 
 function M.new(host, saved)
-    local e = {visible=true, status={}, events={}, mode="Stopped", index=1, covering=false,
+    local e = {visible=not host.loadWindow or host.loadWindow(), status={}, events={}, mode="Stopped", index=1, covering=false,
         me=host.me, preview=host.preview or false, revision=0}
     local p,base
     local function note(message)
@@ -414,16 +414,27 @@ function M.new(host, saved)
         if missedMirror then note("Visible call requested. Quiet copy failed. Check the next turn.") end
     end
 
+    local function setVisible(visible)
+        if e.visible == visible then return end
+        e.visible = visible
+        if host.saveWindow and not host.saveWindow(visible) then
+            note("Could not save window visibility. This change applies to this session only.")
+        end
+    end
+
     function e.act(action, value, extra)
         e.tick()
-        if action == "toggle" then e.visible = not e.visible
+        if action == "toggle" then setVisible(not e.visible)
         elseif action == "sync" then
-            e.visible, e.config.compact, e.openSync = true, false, (e.openSync or 0) + 1
+            setVisible(true)
+            e.config.compact, e.openSync = false, (e.openSync or 0) + 1
         elseif action == "alerts" then
-            e.visible, e.config.compact, e.openAlerts = true, false, (e.openAlerts or 0) + 1
-        elseif action == "close" then e.visible = false
+            setVisible(true)
+            e.config.compact, e.openAlerts = false, (e.openAlerts or 0) + 1
+        elseif action == "close" then setVisible(false)
         elseif action == "full" or action == "compact" then
-            e.visible, e.config.compact = true, action == "compact" and p ~= nil
+            setVisible(true)
+            e.config.compact = action == "compact" and p ~= nil
         elseif action == "save" then
             local plan, why = M.parse(value,e.me)
             if not plan then note(why) return false end
