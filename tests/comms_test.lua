@@ -206,4 +206,185 @@ test("manual two-line social validates sender, lane position, target, successor 
     h.act("resend",h.state().resendId)
     assert(h.ucs[4]==h.ucs[3] and #h.chat==2 and h.state().turn)
 end)
+test("format tokens, collisions and expansion limits are checked before saving and after a tank swap",function()
+    local c=plan()
+    local base=assert(E.parse(c,"Ada"))
+    c.fmtHeal="LL {slot} CH on {tank} - {next} next"
+    assert(E.parse(c,"Ada").tag==base.tag)
+    for _,bad in ipairs({false,1,{},string.rep("x",97),"{slot} {next}","{tank} {next}",
+        "{slot} {tank}", "{slot} {tank} {next} {other}","{slot} {tank} {next}\n",
+        "/cast {slot} {tank} {next}","{slot} {tank} {next} #1#","{slot} {tank} {next} %S",
+        "{sl%Tot} {tank} {next}","{slot} {tank} {next} $","{slot} {tank} {next} |"}) do
+        c.fmtHeal=bad
+        assert(not E.parse(c,"Ada"),tostring(bad))
+    end
+    c.fmtHeal="ll {slot} Skip on %T - {next} next"
+    assert(not E.parse(c,"Ada"))
+    c.fmtHeal="[{slot}] {healer} CH on {tank} >>> {next}!"
+    c.fmtDecline="LL {slot}  READY on %T"
+    assert(not E.parse(c,"Ada"))
+    c.fmtDecline=""
+    local p=assert(E.parse(c,"Ada"))
+    assert(p.custom and p.tag~=base.tag)
+    local e=E.new({me="Ada",now=function() return 0 end},c)
+    assert(e.schedule(c).formats.heal=="[2] Bea CH on Thorne >>> Ada!")
+    c.fmtHeal="{slot} "..("{tank} "):rep(6).."{next}"
+    p=assert(E.parse(c,"Ada"))
+    assert(not E.adjusted(p,("T"):rep(32),"",3000))
+    c.target=("T"):rep(32)
+    assert(not E.parse(c,"Ada"))
+end)
+
+test("custom paired calls have lane-local slots, senders, wraparound and a literal guild cue",function()
+    local c=plan()
+    c.preset,c.order,c.manual,c.backup="Paired CCH","Ada, Bea, Cara, Dora, Ella","Bea, Ella",""
+    c.fmtIncoming="*** [{marker}] {healer} CH %T ***"
+    c.fmtNext="{slot} >>> {next} you're up! (+)"
+    local h=player("Ada",c)
+    local m=h.state().macros
+    assert(m.Ella.incoming=="/rsay *** [33333] Ella CH %T ***" and m.Bea.next=="/rsay 1 >>> Dora you're up! (+)")
+    assert(m.Ella.next=="/rsay 3 >>> Ada you're up! (+)")
+    local ella=player("Ella",c)
+    h.act("run")
+    ella.hidden(h)
+    assert(ella.state().manualSelf and not ella.state().check)
+    local d=player("Dora",c)
+    assert(d.state().macros.Ella.incoming==m.Ella.incoming)
+    d.act("run")
+    local id=d.state().check.id
+    d.act("manualReady",id,"Bea")
+    d.act("begin",id)
+    local function call(body) d.receive("Bea","Raid",body) end
+    local inc="*** [11111] Bea CH Thorne ***"
+    local cue="1 >>> Dora you're up! (+)"
+    call(cue)
+    call(inc)
+    call("*** [11111] Bea CH Other ***")
+    call(cue)
+    call(inc)
+    call("1 >>> Dora you're up! +")
+    assert(not d.state().turn)
+    call(inc)
+    d.elapsed(14999)
+    call(cue)
+    assert(d.state().turn and #d.ucs==3)
+end)
+
+test("manual assignment preserves other replies, ignores late Ready, respects a veto and clears on Recheck",function()
+    local c=plan()
+    c.order,c.backup="Ada, Bea, Cara",""
+    local a,b,d=player("Ada",c),player("Bea",c),player("Cara",c)
+    a.act("run")
+    local id=a.state().check.id
+    b.hidden(a)
+    d.hidden(a)
+    d.act("reply",id,"Ready")
+    a.hidden(d)
+    b.act("reply",id,"Ready")
+    a.failed="Raid"
+    a.act("useManual",id,"Bea")
+    assert(#a.ucs==1 and a.state().check.canManual.Bea)
+    a.failed=nil
+    a.act("useManual",id,"Bea")
+    b.hidden(a)
+    a.hidden(b)
+    assert(a.state().check.count==2 and a.state().check.replies.Bea=="Manual")
+    assert(b.state().check.manualSelf and b.state().manualSelf and not b.state().turn)
+    a.act("manualReady",id,"Bea")
+    assert(a.state().check.complete)
+    b.act("reply",id,"Not ready")
+    a.hidden(b)
+    a.act("manualReady",id,"Bea")
+    assert(not a.state().check.complete and a.state().check.replies.Bea=="Not ready")
+    a.act("check",id)
+    b.hidden(a)
+    assert(not a.state().manual.Bea and not b.state().manualSelf and not a.state().macros)
+    local fresh=a.state().check
+    assert(fresh.id~=id and fresh.count==1 and fresh.canManual.Bea)
+    a.act("useManual",fresh.id,"Bea")
+    a.elapsed(60000)
+    assert(not a.state().check and a.state().manualNames=="")
+end)
+
+test("a matching lane and turn are required to recover a lost manual assignment",function()
+    local c=plan()
+    c.order,c.backup="Ada, Bea, Cara",""
+    local a,b,d=player("Ada",c),player("Bea",c),player("Cara",c)
+    a.act("run")
+    b.hidden(a)
+    d.hidden(a)
+    local id=a.state().check.id
+    d.act("reply",id,"Ready")
+    a.hidden(d)
+    a.act("useManual",id,"Bea")
+    b.hidden(a)
+    a.receive("Bea","Raid","LL 2 Ready on Thorne")
+    a.act("begin",id)
+    b.hidden(a)
+    d.hidden(a)
+    a.act("skip",a.state().token)
+    b.hidden(a)
+    d.hidden(a)
+    b.act("heal",b.state().token)
+    b.elapsed(10000)
+    assert(b.state().mode=="Manual" and not b.state().turn and #b.ucs==0)
+    a.receive("Bea","Raid","LL 2 CH on Thorne - Cara next")
+    local call=a.ucs[#a.ucs]
+    d.receive("Bea",E.hidden,call)
+    d.receive("Ada",E.hidden,(call:gsub("Thorne","Impostor")))
+    assert(not d.state().manual.Bea and not d.state().turn)
+    d.hidden(a)
+    assert(d.state().manual.Bea and d.state().turn)
+    d.act("stop")
+    assert(not d.state().manual.Bea)
+end)
+
+test("cover and heal checks the live request before accepting and cannot cast twice",function()
+    local c=plan()
+    c.preset,c.second,c.manual="Alternating tanks","Mist","Bea"
+    local a,d=player("Ada",c),player("Dru",c)
+    a.act("run")
+    d.hidden(a)
+    local id=a.state().check.id
+    d.act("reply",id,"Ready")
+    a.hidden(d)
+    a.act("manualReady",id,"Bea")
+    a.act("begin",id)
+    d.hidden(a)
+    a.act("skip",a.state().token)
+    d.hidden(a)
+    a.act("cover","Bea","Mist")
+    d.hidden(a)
+    local offer=d.state().pendingCover.id
+    local token=d.state().token
+    local casts=0
+    function d.cast(_,aim,tank,confirm)
+        assert(aim=="tank" and tank=="Mist")
+        local ok,why=confirm()
+        if not ok then return false,why end
+        casts=casts+1
+        return true
+    end
+    d.act("coverHeal",offer,"stale")
+    d.act("coverHeal","old",token)
+    local send=d.sendUcs
+    d.sendUcs=function() return false end
+    d.act("coverHeal",offer,token)
+    assert(casts==0 and d.state().pendingCover.id==offer and #d.ucs==1)
+    d.sendUcs=send
+    d.act("coverHeal",offer,token)
+    d.act("coverHeal",offer,token)
+    assert(casts==1 and #d.ucs==3 and d.state().mode=="Standby")
+    a.hidden(d,2)
+    a.receive("Bea","Raid","LL 2 Skip on Mist - Ada next")
+    assert(a.state().active=="Dru")
+    a.hidden(d,3)
+    assert(a.state().turn)
+    a.act("cover","Ada","Thorne")
+    d.hidden(a)
+    offer=d.state().pendingCover.id
+    d.elapsed(10000)
+    d.act("coverHeal",offer,token)
+    assert(casts==1 and not d.state().pendingCover)
+end)
 print(count.." communications checks passed")

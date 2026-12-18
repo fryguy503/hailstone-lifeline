@@ -9,13 +9,13 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if ([bool]$Signer -ne [bool]$SigningKey) { throw 'Provide both Signer and SigningKey, or neither.' }
-$version = '0.8.0'
+$version = '0.8.1'
 $out = if ($Signer) { Join-Path $PSScriptRoot "release/v$version" } else { Join-Path $PSScriptRoot "release/unsigned" }
 $url = "https://github.com/fryguy503/hailstone-lifeline/releases"
 $tool = git -C $ClientSource show "${Revision}:tools/make_addon.py"
 if ($LASTEXITCODE -ne 0) { throw "Cannot read the Hailstone packaging tool at $Revision." }
 $tool | & $Python -B - --name lifeline --kind script --version $version `
-    --author Fryguy --description 'Heal chains with Hidden UCS coordination, visible player calls, communication checks and manual healer macros for Modern.' `
+    --author Fryguy --description 'Heal chains with Hidden UCS coordination, visible calls, editable manual macros and one-click backup healing for Modern.' `
     --caps read,commands,target,actions,chat,events,ui --required-tlos Me,Spawn,Target --suggested-tlos Plugin,SentinelNotify `
     --min-client 0.7.3-beta --wants sentinel:1.0.4 --notes "$url/tag/v$version" `
     --dir (Join-Path $PSScriptRoot 'lifeline') --out $out

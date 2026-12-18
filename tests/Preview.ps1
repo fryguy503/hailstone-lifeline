@@ -4,7 +4,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $ClientDir,
-    [ValidateSet('full', 'compact', 'compact-swap', 'compact-delay', 'hotkeys', 'setup', 'team', 'plan', 'presets', 'spot', 'sync', 'review', 'continuous', 'alerts', 'tank', 'delay', 'permissions')][string] $Mode = 'full',
+    [ValidateSet('full', 'compact', 'compact-swap', 'compact-delay', 'hotkeys', 'setup', 'team', 'plan', 'presets', 'macros', 'spot', 'sync', 'review', 'continuous', 'alerts', 'tank', 'delay', 'permissions')][string] $Mode = 'full',
     [Parameter(Mandatory)][string] $GameDir,
     [ValidatePattern('^[a-zA-Z0-9_]+$')][string] $Zone = 'qeytoqrg'
 )

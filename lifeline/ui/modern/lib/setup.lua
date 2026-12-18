@@ -3,7 +3,7 @@ return function(u)
     local button,text,at,combo,draw=u.button,u.text,u.at,u.combo,u.draw
     local blue,pale,dim,green,gold,violet=u.blue,u.pale,u.dim,u.green,u.gold,u.violet
     local step,scale,edit,base,revision,source,title,notice,confirm
-    local shelf,picked,loaded,cache,preview,rename,selectedHealer,returnStep
+    local shelf,picked,loaded,cache,preview,rename,selectedHealer,returnStep,formatStep
     local rotation={
         {"Even CCH","Even spacing","Leave the same gap after each healer."},
         {"No downtime CCH","No downtime","Fit all turns into one spell reuse cycle."},
@@ -31,6 +31,7 @@ return function(u)
     end
     local function go(index)
         if index==5 and step~=5 then returnStep=step end
+        if index==6 and (step==2 or step==3) then formatStep=step end
         step,notice,confirm=index,nil,nil
     end
     local function reset(c,name)
@@ -125,6 +126,10 @@ return function(u)
         end
         return names,marked
     end
+    local function formatButton()
+        if button("Macro formats",144,"blue") then go(6) end
+        if ui.IsItemHovered() then ui.SetTooltip("Edit the calls Lifeline recognizes from manual healers on this plan.") end
+    end
     local function manualHealers()
         if not edit.internal and (edit.manual or "")=="" then return end
         field("Manual names","manual",211)
@@ -139,6 +144,11 @@ return function(u)
             end
         end
         hint("Flag healers without Lifeline. Each lane needs a Lifeline player. The backup also needs Lifeline.")
+        if edit.internal then
+            formatButton()
+            ui.SameLine()
+            text(dim,"Edit handoffs and ready replies.")
+        end
     end
     local function roster(s,chain)
         field(chain and "Turn order" or "Share with","order",269)
@@ -282,6 +292,8 @@ return function(u)
         end
         if edit.internal then
             text(green,"Follow matching calls   /   On for Hidden UCS")
+            ui.SameLine()
+            formatButton()
             if (edit.manual or "")~="" then hint("Manual healers also get a visible ready prompt. See Assignments for macros.") end
         elseif choice~="Silent" then
             edit.follow=ui.Checkbox("Follow matching calls",edit.follow)
@@ -369,7 +381,9 @@ return function(u)
                 local role="You coordinate this chain. Only the current healer can take a turn."
                 local follow=edit.follow and edit.channel~="Silent"
                 if s.me:lower()==edit.backup:lower() then
-                    role=follow and edit.channel~="Tell next" and "Answer the ready check. On Standby, accept or decline cover within 10 seconds. Wait for COVER NOW before taking the turn."
+                    role=follow and edit.channel~="Tell next" and ("Answer the ready check. On Standby, reply to Cover within 10 seconds. "
+                        ..(isRelay(edit) and "Accept cover takes the turn. Heal separately, then use Call next."
+                            or "Cover & Heal casts now. Accept cover lets you cast separately."))
                         or "You are the backup. Arrange cover manually or follow calls on a shared channel."
                 end
                 local manual,opener={}
@@ -484,6 +498,50 @@ return function(u)
         while #short>2 and ui.CalcTextSize(short.."...")>width*scale do short=short:sub(1,-2) end
         return short.."..."
     end
+    local function formats(p,s)
+        if ui.BeginChild("##macroFormats",0,-48*scale,false) then
+            heading("Manual macro formats")
+            hint("Use Handoff or both guild lines. Enter the chat text only, without /commands. Each line allows 96 characters.")
+            hint("Include {slot} or {marker} on every line. For slot 1 the marker is 11111. Add {healer} for the sender's name.")
+            hint("Use {tank} or %T except on Guild line 2. Include {next} in Handoff, Skip and Guild line 2.")
+            ui.Separator()
+            text(blue,"CALL")
+            at(108) text(blue,"FORMAT")
+            at(462) text(blue,"PREVIEW")
+            local plan=inspect(p,edit)
+            for _,row in ipairs(u.macroRows) do
+                local key=row[3]
+                local standard=s.formatDefaults[key]
+                local value=edit[key] or ""
+                text(pale,row[2])
+                at(108)
+                local line=input(key,value=="" and standard or value,340,96)
+                edit[key]=line==standard and "" or line
+                if ui.IsItemHovered() then ui.SetTooltip("Default   /   "..standard) end
+                local example=plan.formats and plan.formats[row[1]] or "--"
+                at(462) text(dim,fit(example,280))
+                if ui.IsItemHovered() then ui.SetTooltip(example) end
+            end
+            ui.Separator()
+            if plan.error then
+                u.color("Text",gold)
+                ui.TextWrapped(plan.error)
+                ui.PopStyleColor()
+            else
+                hint("Clear a field to use its default. Assignments shows each player's lines with the channel command.")
+            end
+        end
+        ui.EndChild()
+        ui.Separator()
+        if button("Back to draft",154) then go(formatStep or 2) end
+        ui.SameLine()
+        if button("Restore defaults",160,"blue") then
+            for _,row in ipairs(u.macroRows) do edit[row[3]]="" end
+        end
+        at(548)
+        if button("Review plan",188,"main") then go(4) end
+        return "Save plan in Review to apply your formats. Share the updated plan with other Lifeline players."
+    end
     local function row(label,value)
         text(dim,label)
         at(84)
@@ -592,6 +650,7 @@ return function(u)
             local label=labels[i] or ("My presets  ("..#shelf.names..")")
             if button(label,widths[i],step==i and "main" or i==5 and "blue" or nil) then go(i) end
         end
+        if step==6 then return formats(p,s) end
         if ui.BeginChild("##setup"..step,496*scale,-48*scale,false) then
             if step==1 then style(p)
             elseif step==2 then team(s)
@@ -608,7 +667,7 @@ return function(u)
         ui.EndChild()
         ui.PopStyleColor()
         ui.Separator()
-        navigate(p,s)
+        if step~=6 then navigate(p,s) end
         return notice or (s.mode=="Missed" and s.message) or
             (s.presetInbox and "Preset from "..s.presetInbox.."   /   Review in Sync") or
             (s.inbox and "Hotkeys from "..s.inbox.."   /   Review in Sync") or

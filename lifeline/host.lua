@@ -86,7 +86,7 @@ return function(mq, client, engine)
         return targetName(host.present())
     end
 
-    function host.cast(spell, aim, tank)
+    function host.cast(spell, aim, tank, beforeCast)
         local p = host.present()
         if not p or p.cur_hp <= 0 or p.casting_spell_id ~= 0 then return false, "Not ready to cast." end
         local me = mq.TLO.Me
@@ -111,6 +111,10 @@ return function(mq, client, engine)
             end
         elseif aim == "current" and not matchingPC(p.target_id) then
             return false, "Select a player before casting."
+        end
+        if beforeCast then
+            local ok,why=beforeCast()
+            if not ok then return false,why end
         end
         -- No waits, retries, target cycling, queued casts or timer-driven commands.
         mq.cmd("/cast " .. gem)
@@ -338,9 +342,31 @@ return function(mq, client, engine)
             if not host.ucsCustom then host.ucsIssue="update" end
             bindAudience()
         end
+        local watching
         local function register(kind,prefix,separator)
+            local function listen(id,pattern,part,callback)
+                -- MQ scans up to the first closing quote. An apostrophe in
+                -- "you're next" must stay in the body, so check the suffix here.
+                local _,last=pattern:find(part,1,true)
+                if kind=="custom" and last and last<#pattern then
+                    local suffix=pattern:sub(last+1)
+                    mq.event(id,pattern:sub(1,last),function(line,sender,second,third)
+                        local body=third or second
+                        if not body or body:sub(-#suffix)~=suffix then return end
+                        body=body:sub(1,-#suffix-1)
+                        if third then callback(line,sender,second,body)
+                        else callback(line,sender,body) end
+                    end)
+                else mq.event(id,pattern,callback) end
+            end
             local function deliver(sender,channel,route,body,tail)
-                if not body or not host.present() then return end
+                if not body then return end
+                if kind=="custom" then
+                    if watching and host.present() then e.receiveCustom(sender,channel,body) end
+                    return
+                end
+                if watching and kind~="" and kind~="test" then return end
+                if not host.present() then return end
                 if separator then
                     if not tail then return end
                     body=body..separator..tail
@@ -354,12 +380,14 @@ return function(mq, client, engine)
             for channel,id in pairs({Raid=5112,Group=1414,["Tell next"]=1416}) do
                 local part=prefix.."#2#"..(separator and separator.."#3#" or "")
                 local pattern=client.eqstr(id,"#1#","",part)
-                if pattern and pattern:find("#1#",1,true) and pattern:find(part,1,true) then
-                    mq.event("Lifeline"..id..kind,pattern,function(_,sender,body,tail)
+                if (kind~="custom" or channel==watching) and pattern and pattern:find("#1#",1,true)
+                    and pattern:find(part,1,true) then
+                    listen("Lifeline"..id..kind,pattern,part,function(_,sender,body,tail)
                         deliver(sender,channel,channel=="Tell next" and "Tells" or channel,body,tail)
                     end)
                 end
             end
+            if kind=="custom" and not engine.joined(watching) then return end
             local function joined(_,sender,label,body,tail)
                 if not label then return end
                 local channel,index=label:match("^([a-zA-Z0-9_%-]+):(%d+)$")
@@ -371,14 +399,24 @@ return function(mq, client, engine)
             local pattern=client.eqstr(6723,"#1#","#2#",part)
             local english="#1# tells #2#, '"..part.."'"
             if pattern and pattern:find("#1#",1,true) and pattern:find("#2#",1,true) and pattern:find(part,1,true) then
-                mq.event("Lifeline6723"..kind,pattern,joined)
+                listen("Lifeline6723"..kind,pattern,part,joined)
             end
-            if pattern~=english then mq.event("LifelineJoined"..kind,english,joined) end
+            if pattern~=english then listen("LifelineJoined"..kind,english,part,joined) end
         end
         register("","[LL ")
         register("incoming",""," INC CH on ")
         register("successor",""," you're next!! ")
         for kind,prefix in pairs(engine.calls) do register(kind,prefix) end
+        -- Only the opener subscribes to custom text, on the visible route
+        -- while a manual healer is assigned. Never put user text in a pattern.
+        function host.watchFormats(channel)
+            if watching==channel then return end
+            if watching then
+                for _,id in ipairs({"5112","1414","6723","Joined"}) do mq.unevent("Lifeline"..id.."custom") end
+            end
+            watching=channel
+            if watching then register("custom","") end
+        end
     end
     return host
 end

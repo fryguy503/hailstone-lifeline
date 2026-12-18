@@ -107,6 +107,9 @@ local function clientFixture(name)
         f.patterns[name]=pattern
         f.events[name] = fn
     end
+    function mq.unevent(name)
+        f.patterns[name],f.events[name]=nil,nil
+    end
     function mq.bind(name, fn) assert(name == "/lifeline") f.command = fn end
     function mq.doevents() end
     function mq.flushevents() end
@@ -740,6 +743,143 @@ for channel,prefix in pairs({Raid="/rsay ",Group="/gsay ",["@Cleric_Room"]="/1 "
     end)
 end
 
+for channel,prefix in pairs({Raid="/rsay ",Group="/gsay ",["@Cleric_Room"]="/1 "}) do
+    test("a waiting slot can use custom visible calls for one check on "..channel,function()
+        local lead,peer,third=rotation(channel,nil,true,true)
+        for _,f in ipairs({lead,peer,third}) do
+            local c=f.ui.snapshot().config
+            c.order,c.backup="Aldren, Liora, Mira",""
+            c.fmtReady,c.fmtDecline="Here {healer} {slot} for {tank}","Hold {slot} for {tank}"
+            c.fmtHeal,c.fmtSkip="Cast {marker} on %T then {next}","Pass {slot} on {tank} to {next}"
+            c.fmtIncoming,c.fmtNext="{marker} landing on %T {marker}","{slot} {next} you're on deck!"
+            assert(f.ui.act("save",c))
+        end
+        local request=checkAction(lead,"run")
+        local id=lead.ui.snapshot().check.id
+        request(peer)
+        request(third)
+        checkAction(third,"reply",id,"Ready")(lead)
+        local eligible=lead.ui.snapshot().check.canManual
+        assert(eligible.Liora and not eligible.Aldren and not eligible.Mira)
+        lead.ui.act("useManual",id,"Aldren")
+        lead.ui.act("useManual",id,"Mira")
+        lead.ui.act("useManual","expired","Liora")
+        third.ui.act("useManual",id,"Liora")
+        assert(#lead.commands+#lead.frames+#third.commands+#third.frames==0)
+
+        lead.ui.act("useManual",id,"Liora")
+        lead.ui.act("useManual",id,"Liora")
+        local s=lead.ui.snapshot()
+        local assignment="C1 "..s.tag.." Manual slot 2 ["..id.."]"
+        assert(#lead.frames==1 and lead.frames[1]==assignment)
+        assert(#lead.commands==1 and lead.commands[1]:find(prefix.."Liora, use manual calls for slot 2",1,true)==1)
+        assert(not lead.commands[1]:find(id,1,true))
+        assert(s.manual.Liora and s.manualNames=="Liora" and s.config.manual=="" and lead.host.load().manual=="")
+        assert(s.check.replies.Liora=="Manual" and not s.check.complete and not s.check.canManual.Liora)
+        third.listener("Liora",assignment,"lifeline")
+        assert(not third.ui.snapshot().manual.Liora)
+        for _,f in ipairs({peer,third}) do
+            f.listener("Aldren",assignment,"lifeline")
+            f.listener("Aldren",assignment,"lifeline")
+            assert(f.ui.snapshot().manual.Liora and f.host.load().manual=="")
+        end
+        peer.ui.act("reply",id,"Ready")
+        assert(#peer.frames+#peer.commands==0 and not lead.ui.snapshot().check.complete)
+
+        -- The generic listener captures the entire tail including the closing
+        -- quote, so that an apostrophe inside a guild macro is preserved.
+        local function say(f,body,who)
+            local sender=who or "Liora"
+            if channel=="Group" then f.events.Lifeline1414custom("",sender,body.."'")
+            elseif channel=="Raid" then f.events.Lifeline5112custom("",sender,body)
+            else f.events.Lifeline6723custom("",sender,"Cleric_Room:"..f.channelIndex,body.."'") end
+        end
+        local m=s.macros.Liora
+        assert(m.ready==prefix.."Here Liora 2 for Thorne" and m.decline==prefix.."Hold 2 for Thorne")
+        assert(m.heal==prefix.."Cast 22222 on %T then Mira" and m.skip==prefix.."Pass 2 on Thorne to Mira")
+        assert(m.incoming==prefix.."22222 landing on %T 22222" and m.next==prefix.."2 Mira you're on deck!")
+        say(lead,"Here Liora 2 for Thorne","Mira")
+        say(lead,"Here Liora 1 for Thorne")
+        say(lead,"Here Liora 2 for Other")
+        if engine.joined(channel) then lead.events.Lifeline6723custom("","Liora","Other:1","Here Liora 2 for Thorne'") end
+        if channel=="Group" then
+            lead.events.Lifeline1414custom("","Liora","Here Liora 2 for Thorne") -- missing closing quote
+        else assert(not lead.events.Lifeline1414custom) end
+        assert(not lead.ui.snapshot().check.complete)
+        say(lead,"Here Liora 2 for Thorne")
+        assert(lead.ui.snapshot().check.complete)
+        say(lead,"Hold 2 for Thorne")
+        lead.ui.act("manualReady",id,"Liora")
+        lead.ui.act("beginHeal",id,s.token)
+        assert(not lead.ui.snapshot().check.complete and #lead.frames==1 and #lead.commands==1)
+        say(lead,"Here Liora 2 for Thorne")
+        lead.ui.act("beginHeal",id,s.token)
+        lead.ui.act("beginHeal",id,s.token)
+        assert(#lead.frames==2 and #lead.commands==4 and lead.commands[3]=="/cast 4")
+        message(lead,"heal")(third)
+        message(lead,"heal")(peer)
+        peer.command("heal",peer.ui.snapshot().token)
+        assert(#peer.frames+#peer.commands==0)
+        say(lead,"Cast 22222 on Thorne then Aldren")
+        say(lead,"Cast 22222 on Other then Mira")
+        assert(not third.events.Lifeline1414custom and not third.events.Lifeline6723custom and not third.events.Lifeline5112custom)
+        assert(not third.ui.snapshot().turn and #lead.frames==2)
+        local final="Cast 22222 on Thorne then Mira"
+        if channel=="Group" then
+            assert(lead.patterns.Lifeline1414custom=="#1# tells the group, '#2#")
+            final="2 Mira you're on deck!"
+            say(lead,"22222 landing on Thorne 22222")
+            lead.step(15100)
+            say(lead,final)
+            assert(#lead.frames==2)
+            say(lead,"22222 landing on Thorne 22222")
+            assert(#lead.frames==2)
+        elseif engine.joined(channel) then
+            final="Pass 2 on Thorne to Mira"
+        end
+        say(lead,final)
+        say(lead,final)
+        assert(#lead.frames==3 and #lead.commands==4)
+        assert(lead.frames[3]:find(engine.joined(channel) and "Manual 2 Skipping " or "Manual 2 Healing ",1,true))
+        third.listener("Aldren",lead.frames[3],"lifeline")
+        assert(third.ui.snapshot().turn and #third.commands==0)
+        for _,f in ipairs({lead,peer,third}) do
+            f.ui.act("reset")
+            assert(not f.ui.snapshot().manual.Liora)
+            assert(not f.events.Lifeline1414custom and not f.events.Lifeline6723custom and not f.events.Lifeline5112custom)
+        end
+        local c=lead.ui.snapshot().config
+        for _,key in ipairs(engine.formatKeys) do c[key]="" end
+        assert(lead.ui.act("save",c))
+        assert(not lead.events.Lifeline1414custom and not lead.events.Lifeline6723custom and not lead.events.Lifeline5112custom)
+    end)
+end
+
+test("manual fallback excludes a reserve, declines, failed sends and expired checks",function()
+    local lead,peer=rotation("Group",nil,true,true)
+    local first=checkAction(lead,"run")
+    first(peer)
+    local old=lead.ui.snapshot().check.id
+    lead.ui.act("useManual",old,"Mira")
+    lead.refused=true
+    lead.ui.act("useManual",old,"Liora")
+    lead.refused=false
+    assert(not lead.ui.snapshot().manual.Liora and not lead.ui.snapshot().check.canManual.Mira)
+    assert(#lead.frames+#lead.commands==0)
+    checkAction(peer,"reply",old,"Not ready")(lead)
+    lead.ui.act("useManual",old,"Liora")
+    assert(lead.ui.snapshot().check.replies.Liora=="Not ready" and #lead.commands+#lead.frames==0)
+    checkAction(lead,"check",old)(peer)
+    local current=lead.ui.snapshot().check.id
+    assert(current~=old and lead.ui.snapshot().check.canManual.Liora)
+    lead.ui.act("useManual",old,"Liora")
+    peer.listener("Aldren","C1 "..peer.ui.snapshot().tag.." Manual slot 2 ["..old.."]","lifeline")
+    assert(not peer.ui.snapshot().manual.Liora and #lead.frames+#lead.commands==0)
+    lead.step(60000)
+    lead.ui.act("useManual",current,"Liora")
+    assert(not lead.ui.snapshot().check and #lead.frames+#lead.commands==0)
+end)
+
 test("the first Lifeline client coordinates a manual opener's existing two-line guild hotkey",function()
     local _,lead,third=rotation("Raid",nil,true,true)
     local c=lead.ui.snapshot().config
@@ -1101,6 +1241,61 @@ test("a healer may share their own mana status, never someone else's",function()
     assert(lead.ui.snapshot().status.Liora=="Ready")
     peer.ui.act("status","Aldren","OOM")
     assert(#peer.commands==2 and #lead.commands==0)
+end)
+
+for channel,prefix in pairs({Raid="/rsay ",Group="/gsay ",["@Cleric_Room"]="/3 "}) do
+    test("only the assigned backup can accept and cast with one press on "..channel,function()
+        local lead,peer,backup=rotation(channel,nil,true,true)
+        launch(lead,peer,backup)
+        lead.ui.act("cover","Aldren","Thorne")
+        local request=message(lead,"cover")
+        request(peer)
+        request(backup)
+        local s=backup.ui.snapshot()
+        local id=s.pendingCover.id
+        lead.ui.act("coverHeal",id,lead.ui.snapshot().token)
+        peer.ui.act("coverHeal",id,peer.ui.snapshot().token)
+        assert(#lead.frames==1 and #lead.commands==1 and #peer.frames+#peer.commands==0)
+        assert(s.pendingCover.mine and s.config.spell=="Nature's Touch" and not s.turn)
+        backup.ready=false
+        backup.ui.act("coverHeal",id,s.token)
+        assert(#backup.frames+#backup.commands==0 and backup.ui.snapshot().pendingCover.id==id)
+        backup.ready=true
+        backup.targetName="Wrong"
+        backup.ui.act("coverHeal",id,s.token)
+        assert(#backup.frames==0 and #backup.commands==1 and backup.commands[1]=="/target id 42")
+        assert(backup.ui.snapshot().pendingCover.id==id)
+        backup.targetName="Thorne"
+        backup.ui.act("coverHeal",id,s.token)
+        backup.ui.act("coverHeal",id,s.token)
+        assert(#backup.frames==2 and #backup.commands==4)
+        assert(backup.commands[2]==prefix.."Cover accepted by Mira")
+        assert(backup.commands[3]=="/cast 2")
+        assert(backup.commands[4]==prefix.."Healing Thorne - Liora next in 3.0s")
+        local acceptance=message(backup,"cover",backup.frames[1])
+        local handoff=message(backup,"heal",backup.frames[2])
+        for _,f in ipairs({lead,peer}) do
+            acceptance(f)
+            assert(f.ui.snapshot().active=="Mira" and f.ui.snapshot().covering)
+            handoff(f)
+            handoff(f)
+            assert(f.ui.snapshot().active=="Liora" and not f.ui.snapshot().covering)
+        end
+        assert(peer.ui.snapshot().turn and backup.ui.snapshot().mode=="Standby")
+    end)
+end
+
+test("a call relay can accept cover but cannot cast on acceptance",function()
+    local lead,peer,backup=rotation("Group","Call relay",true,true)
+    launch(lead,peer,backup)
+    lead.ui.act("cover","Aldren","Thorne")
+    message(lead,"cover")(backup)
+    local s=backup.ui.snapshot()
+    backup.ui.act("coverHeal",s.pendingCover.id,s.token)
+    assert(#backup.frames+#backup.commands==0 and backup.ui.snapshot().pendingCover.id==s.pendingCover.id)
+    backup.ui.act("acceptCover",s.pendingCover.id)
+    assert(backup.ui.snapshot().turn and #backup.frames==1 and #backup.commands==1)
+    assert(backup.commands[1]=="/gsay Cover accepted by Mira")
 end)
 
 test("a refused UCS cover answer leaves the scheduled healer able to call",function()

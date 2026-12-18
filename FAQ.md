@@ -1,6 +1,6 @@
-# Lifeline 0.8.0 player FAQ
+# Lifeline 0.8.1 player FAQ
 
-[Visual guide (PDF)](https://github.com/fryguy503/hailstone-lifeline/releases/download/v0.8.0/Lifeline-0.8.0-Visual-Guide.pdf) · [Install or update](README.md#install-lifeline)
+[Visual guide (PDF)](https://github.com/fryguy503/hailstone-lifeline/releases/download/v0.8.1/Lifeline-0.8.1-Visual-Guide.pdf) · [Install or update](README.md#install-lifeline)
 
 ## Does the ready check use Hidden UCS?
 
@@ -10,7 +10,7 @@ Older plans keep their routes. To switch, change **Internal** under **Setup → 
 
 ## How do we set up two clerics and a druid?
 
-1. Update all three to Lifeline 0.8.0. In Modern, run `/lua run lifeline` in a zone.
+1. Update all three to Lifeline 0.8.1. In Modern, run `/lua run lifeline` in a zone.
 2. In **Sync → UCS channel**, choose **Auto raid** if raiding. Otherwise use **Named** with the same room on all three clients. Wait for **ready**.
 3. Under **Setup → Take turns → Even spacing**, list only the clerics in order and put the druid in **Backup**. A 6.5-second gap gives each cleric 13 seconds between turns. Check your spell timing.
 4. Choose **Internal → Hidden UCS**. Set **Visible calls** to **Group**, **Raid** or a separate joined room. For `/1`, check `/list` and select the room’s name. **Off** keeps UCS coordination without announcements.
@@ -36,6 +36,18 @@ Once everyone is ready, Cleric 1 chooses one path.
 
 Cleric 2’s timer starts on the first timed handoff. The druid stays on **Standby** without a timer.
 
+## What if someone has no Lifeline and stays on Waiting?
+
+During the 60-second check, the opener can choose **Full → Chain → Use manual** beside that healer. Lifeline tells them their slot and tank on the visible channel. Give them the lines under **Assignments → Manual macros**. Their **Ready** line counts, or the opener can press **Confirm** after hearing from them directly.
+
+**Use manual** keeps everyone else’s replies. Silence never counts as Ready. A **Not ready** reply blocks launch. The switch lasts one pull and clears on **Recheck**, expiry or reset. The opener and backup need Lifeline. For a permanent assignment, flag the healer in Setup.
+
+## Can our guild keep its own call format?
+
+Yes. Before the check, choose Hidden UCS and a visible channel. Open **Setup → Team & spell → Macro formats**. Edit any of the six lines and check the preview. Enter only the text after the channel command. For example, `{marker} CH on {tank} - up next {next}` can become `22222 CH on Thorne - up next Mira`.
+
+Choose **Review plan → Save plan** and share the plan with your Lifeline players. Give manual healers their own [finished calls](README.md#edit-the-guilds-wording). Each uses their own chat channel number.
+
 ## Can a manual healer go first?
 
 Yes. Use Hidden UCS and a visible channel. Under **Team & spell**, select that healer in slot 1 and check **Flag selected**. Share their lines from **Assignments → Manual macros**.
@@ -53,9 +65,13 @@ The opener must see the planned tank’s name after `%T` expands. The same sched
 
 ## How does Cover work?
 
-Either cleric can request **Cover** for the current healer. That healer keeps the turn until the druid presses **Accept cover**. A decline, cancellation or 10-second timeout leaves the turn unchanged.
+Either cleric can press **Cover** for the current healer. The backup has 10 seconds to respond.
 
-At **COVER NOW**, the druid checks the tank and presses **Cast heal** or **Cast late**. The usual successor goes next and the druid returns to **Standby**. **SOS** requests extra healing without moving the turn.
+- **Cover & Heal** in a timed chain targets and verifies the assigned tank, announces acceptance, requests the backup’s own spell and passes the turn. For example, the druid can use Nature’s Touch. If the spell or target check fails, no acceptance or cast goes out. Fix the issue and press again while the request is open.
+- **Accept cover** takes the turn. At **COVER NOW**, press **Cast heal** or **Cast late** separately. In **Calls only**, use your spell key and then **Call next**.
+- **Decline** or a timeout leaves the original healer in place. **SOS** asks for extra healing without changing turns.
+
+After a handoff, the regular successor goes next and the druid returns to **Standby**.
 
 ## What if a call goes missing?
 

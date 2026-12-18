@@ -1,13 +1,43 @@
 -- Hotkey proposals and named presets carry typed fields, never commands, bindings or slots.
 -- A short checksum detects chat damage. The receiving player decides whom to trust.
 local prefix,hiddenPrefix = "[LL SY1] ","SY1 "
-local partSize, maxParts, lifetime = 144, 7, 180000
+local partSize, maxParts, hiddenParts, lifetime = 144, 7, 14, 180000
+
+-- Each social can contain delimiters, spaces and punctuation. Use unpadded
+-- base64 with . and - so even literal underscores survive SY1's space mapping.
+local alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-"
+local function packText(text)
+    local out={}
+    for i=1,#text,3 do
+        local a,b,c=text:byte(i,i+2)
+        local block=(a<<16)|((b or 0)<<8)|(c or 0)
+        for j=0,math.min(3,#text-i+1) do
+            local n=((block>>(18-6*j))&63)+1
+            out[#out+1]=alphabet:sub(n,n)
+        end
+    end
+    return table.concat(out)
+end
+local function unpackText(text)
+    if #text>128 or #text%4==1 then return end -- 96 bytes per template
+    local out,bits,value={},0,0
+    for i=1,#text do
+        local n=alphabet:find(text:sub(i,i),1,true)
+        if not n then return end
+        value,bits=(value<<6)|(n-1),bits+6
+        if bits>=8 then
+            bits=bits-8
+            out[#out+1]=string.char((value>>bits)&255)
+        end
+    end
+    return table.concat(out)
+end
 local function name(s)
     return type(s)=="string" and #s<=32 and s:match("^[A-Za-z]+$")
 end
 local function eq(a,b) return a:lower()==b:lower() end
 local function ms(n) return tostring(math.floor(n*1000+0.5)) end
-local function encode(p)
+local function encode(engine,p)
     local c=p.c
     local timed = c.preset=="No downtime CCH"
     local s=table.concat({
@@ -21,32 +51,45 @@ local function encode(p)
     -- A 16th field makes older clients reject split plans instead of sending
     -- control traffic to the visible channel. Each player selects their own UCS room.
     if c.internal then
-        s=s.."|UCS"
-        if c.manual and c.manual~="" then s=s.."|"..c.manual:gsub(", ",",") end
+        local manual=(c.manual or ""):gsub(", ",",")
+        -- UCS1 always uses all six positions in engine.formatKeys order, even
+        -- with no manual players. Default socials keep existing plan IDs.
+        if p.custom then
+            local formats={}
+            for i,key in ipairs(engine.formatKeys) do formats[i]=packText(c[key]) end
+            s=s.."|UCS1|"..manual.."|"..table.concat(formats,"|")
+        else s=s.."|UCS"..(manual~="" and "|"..manual or "") end
     end
     return (s:gsub(" ","_"))
 end
-local function safe(s)
-    return #s>0 and #s<=maxParts*partSize and s:match("^[A-Za-z0-9_.,'|:@%-]+$")
+local function safe(s,split)
+    return #s>0 and #s<=(split and hiddenParts or maxParts)*partSize and s:match("^[A-Za-z0-9_.,'|:@%-]+$")
 end
 local function decode(engine,raw,me)
-    if not safe(raw) then return end
+    if not safe(raw,true) then return end
     local f={}
     for v in (raw.."|"):gmatch("([^|]*)|") do
         f[#f+1]=(#f==2 and v:sub(1,1)=="@") and v or v:gsub("_"," ")
     end
-    if #f~=15 and not ((#f==16 or #f==17) and f[16]=="UCS") then return end
+    local custom=f[16]=="UCS1" and #f==17+#engine.formatKeys
+    if not custom and #f~=15 and not ((#f==16 or #f==17) and f[16]=="UCS") then return end
     for i=9,15 do
         if i~=10 and not f[i]:match("^%d%d?%d?%d?%d?%d?%d?$") then return end
     end
     local c={style=f[1],preset=f[2],channel=f[3],target=f[4],second=f[5],order=f[6],backup=f[7],
         spell=f[8],interval=tonumber(f[9])/1000,gaps=f[10],lane=tonumber(f[11]),
         internal=#f>15,manual=f[17] or ""}
+    if custom then
+        for i,key in ipairs(engine.formatKeys) do
+            c[key]=unpackText(f[17+i])
+            if not c[key] then return end
+        end
+    end
     if c.preset=="No downtime CCH" then
         c.cast,c.recovery,c.recast,c.buffer=f[12]/1000,f[13]/1000,f[14]/1000,f[15]/1000
     end
     local p=engine.parse(c,me)
-    if p and encode(p)==raw then return p end
+    if p and encode(engine,p)==raw then return p end
 end
 
 -- A preset name can include both underscores and spaces. Only the name field uses
@@ -169,7 +212,7 @@ return function(engine,host,state,library,createLive)
         if revision==state.revision then return end
         revision=state.revision
         current=engine.parse(state.config,me)
-        raw=current and encode(current)
+        raw=current and encode(engine,current)
         digest=raw and engine.tag(raw)
         if queue and queue.kind=="P" and queue.raw~=raw then sync.cancel() end
         if accepted and accepted.raw~=raw then accepted=nil end
@@ -222,7 +265,7 @@ return function(engine,host,state,library,createLive)
         elseif route~="Tells" then
             destinations[1]=numbered(route) or (route=="Group" and "/gsay " or "/rsay ")
         end
-        -- UCS identifies the sender separately. A ten-digit revision and full chunk fit in 174 bytes.
+        -- UCS supplies the sender. A ten-digit revision and two-digit part numbers fit in 176 bytes.
         local header=route==hidden and hiddenPrefix..kind or prefix..kind.." "..me
         local total=math.ceil(#data/partSize)
         local lines={}
@@ -239,7 +282,7 @@ return function(engine,host,state,library,createLive)
         if not current or id~=digest or queue or not validRoute(route) or not host.present() then
             return report("Plan or channel changed. Review again.")
         end
-        if not safe(raw) or not decode(engine,raw,me) then return report("Cannot share these fields. Check names and spell.") end
+        if not safe(raw,current.c.internal) or not decode(engine,raw,me) then return report("Cannot share these fields. Check names and spell.") end
         if not checkRoute(route,current.c) then return false end
         local destinations,peers={},{}
         for _,r in ipairs(board) do
@@ -265,8 +308,8 @@ return function(engine,host,state,library,createLive)
         if not entry.ok or not presetName(entry.name) then return end
         local p=engine.parse(entry.config,me)
         if not p then return end
-        local data=entry.name:gsub(" ","@").."|"..encode(p)
-        local public=safe(data) and decodePreset(engine,data,me)
+        local data=entry.name:gsub(" ","@").."|"..encode(engine,p)
+        local public=safe(data,p.c.internal) and decodePreset(engine,data,me)
         if not public then return end
         return {name=entry.name,id=engine.tag(data),config=public.c,cycle=public.cycle},data
     end
@@ -351,10 +394,11 @@ return function(engine,host,state,library,createLive)
         if body:sub(1,2)=="A " then return acknowledge(sender,route,body) end
         if not activeSender(sender,route) then return end
         if isHidden then body=body:gsub("^([PT]) ","%1 "..sender.." ") end
-        local kind,from,version,id,i,n,chunk=body:match("^([PT]) (%a+) (%d+) (%x+) (%d)/(%d) (.+)$")
+        local kind,from,version,id,i,n,chunk=body:match("^([PT]) (%a+) (%d+) (%x+) ([1-9]%d?)/([1-9]%d?) (.+)$")
         if not from or not eq(sender,from) or #id~=8 or #version>10 or not safe(chunk) then return end
         version,i,n=tonumber(version),tonumber(i),tonumber(n)
-        if version==0 or i<1 or i>n or n>maxParts or #chunk>partSize or (i<n and #chunk~=partSize) then return end
+        if version==0 or i>n or n>(isHidden and hiddenParts or maxParts)
+            or #chunk>partSize or (i<n and #chunk~=partSize) then return end
         local key,pending=sender:lower(),offer
         if kind=="T" then
             if not library then return end
@@ -531,7 +575,7 @@ return function(engine,host,state,library,createLive)
         if allowLive then live.accept(offer) end
         -- A locally chosen gem changes only this player's actions. ACK the coordinator's original proposal.
         accepted={sender=offer.sender,version=offer.version,id=offer.id,route=offer.route,
-            raw=encode(engine.parse(c,me)),ticket=offer.ticket}
+            raw=encode(engine,engine.parse(c,me)),ticket=offer.ticket}
         dismiss()
         refresh()
         reply(accepted,"Accepted")

@@ -122,6 +122,18 @@ return function(u)
         ui.SameLine() text(blue,("%d messages left   /   %s"):format(v.queued,v.route))
         if v.channel then text(dim,"Keep Sync open while the joined channel is verified.") end
     end
+    local function showFormats(c)
+        if not c.internal then return end
+        local lines={}
+        for _,row in ipairs(u.macroRows or {}) do
+            local line=c[row[3]]
+            if line and line~="" then lines[#lines+1]=row[2].."   /   "..line end
+        end
+        if #lines>0 then
+            text(violet,"Custom macro formats   /   Hover to review")
+            if ui.IsItemHovered() then ui.SetTooltip(table.concat(lines,"\n")) end
+        end
+    end
     local function summary(c,cycle)
         local style=c.preset~="" and c.preset or c.style
         text(blue,style)
@@ -132,6 +144,7 @@ return function(u)
         if c.preset~="" and c.style~="Call relay" then at(600) text(blue,("%gs cycle"):format(cycle)) end
         if c.internal then text(blue,"Internal   /   Hidden UCS   /   Lifeline users connect to the same room.") end
         if (c.manual or "")~="" then ui.TextWrapped("Manual macros   /   "..c.manual) end
+        showFormats(c)
         if style=="No downtime CCH" then
             text(dim,("Cast %gs    /    Recovery %gs    /    Recast %gs    /    Buffer %gs    /    Verify local timing"):
                 format(c.cast,c.recovery,c.recast,c.buffer))
@@ -223,6 +236,7 @@ return function(u)
             if c.order~="" then ui.TextWrapped((chain and "Order     " or "Healers     ")..c.order) end
             if c.backup~="" then text(violet,"Backup     "..c.backup) end
             if (c.manual or "")~="" then ui.TextWrapped("Manual macros     "..c.manual) end
+            showFormats(c)
             if chain and not relay then
                 if mode=="No downtime CCH" then
                     ui.TextWrapped(("Cast %gs    /    Recovery %gs    /    Recast %gs    /    Buffer %gs"):

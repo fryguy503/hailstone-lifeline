@@ -87,6 +87,33 @@ test("split presets keep manual slots without changing legacy copies or selectin
     assert(copy.internal and copy.manual==c.manual and copy.channel==c.channel and not copy.ucsAudience)
 end)
 
+test("saved socials survive roster changes and invalid updates cannot replace them",function()
+    local c=draft()
+    c.internal=true
+    local keys=engine.formatKeys
+    local old=draft()
+    for _,key in ipairs(keys) do old[key]=nil end
+    local save,host=fixture({Original=old})
+    c.fmtHeal,c.fmtSkip="LL {slot} Heal on {tank} - {next} next","LL {slot} Pass on {tank} - {next} next"
+    c.fmtReady,c.fmtDecline="{slot} {healer} Ready on {tank}","{slot} {healer} Not ready on {tank}"
+    c.fmtIncoming,c.fmtNext="{marker} Casting on %T {marker}","{marker} {next} you're up!! {marker}"
+    assert(save("create","Mixed",c).ok)
+    local reload=connect(engine,host).action
+    local legacy=reload("load","Original").config
+    local copy=reload("load","Mixed").config
+    assert(copy.manual=="")
+    for _,key in ipairs(keys) do assert(legacy[key]=="" and copy[key]==c[key],key) end
+    copy.manual="Aldren"
+    assert(reload("update","Mixed",copy).ok)
+    for _,invalid in ipairs({false,"/cast 1",("x"):rep(97)}) do
+        copy.fmtReady=invalid
+        assert(not reload("update","Mixed",copy).ok)
+    end
+    local saved=connect(engine,host).action("load","Mixed").config
+    assert(saved.manual=="Aldren" and host.writes==2)
+    for _,key in ipairs(keys) do assert(saved[key]==c[key],key) end
+end)
+
 test("name syntax, capacity and sorting are independent of active plans",function()
     local action,host = fixture()
     for _,name in ipairs({false,{},"","   ",".A","/say","A|B","A#2","A\n","A:2",("A"):rep(33)}) do

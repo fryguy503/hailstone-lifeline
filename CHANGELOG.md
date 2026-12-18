@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.1
+
+Update all Lifeline players together for **Hidden UCS** with visible calls. See the [player FAQ](FAQ.md) and [visual guide (PDF)](https://github.com/fryguy503/hailstone-lifeline/releases/download/v0.8.1/Lifeline-0.8.1-Visual-Guide.pdf).
+
+- During a ready check, the opener can choose **Use manual** for a waiting rotation member. This announces their slot and tank for one pull. They still need to reply. Existing answers and the saved roster stay intact.
+- Edit six manual call templates in **Setup → Team & spell → Macro formats**. Preview a slot, restore defaults and share the formats with the plan or preset.
+- The assigned backup can press **Cover & Heal** in a timed chain to verify the tank, accept the request, cast their own heal and hand off. **Accept cover** still allows a separate cast.
+
 ## 0.8.0
 
 Update the Lifeline players together, including the backup. See the [player FAQ](FAQ.md) and [visual guide (PDF)](https://github.com/fryguy503/hailstone-lifeline/releases/download/v0.8.0/Lifeline-0.8.0-Visual-Guide.pdf).

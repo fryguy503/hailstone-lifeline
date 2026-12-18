@@ -65,6 +65,13 @@ local function status(p,s,who,width)
     local check=s.check
     if check and check.owner then
         local response=check.replies[who] or "--"
+        if response=="Waiting" and check.canManual and check.canManual[who] then
+            if button("Use manual##useManual"..who,100,"blue") then p.act("useManual",check.id,who) end
+            if ui.IsItemHovered() then
+                ui.SetTooltip(who.." has not replied. Switch to macros for this pull only, then confirm readiness separately.")
+            end
+            return
+        end
         if s.manual and s.manual[who] and response~="Not ready" then
             local confirmed=response=="Ready"
             if button((confirmed and "Undo ready" or "Confirm").."##manual"..who,100,confirmed and "blue" or "main") then
@@ -87,7 +94,7 @@ local function status(p,s,who,width)
         return
     end
     local current = s.status[who] or "Ready"
-    if s.sharedStatus and who~=(s.statusName or s.me) then
+    if s.manualSelf or s.sharedStatus and who~=(s.statusName or s.me) then
         text(current=="Ready" and green or gold,current)
         return
     end
@@ -114,7 +121,10 @@ live,resetLive,compactState,compactControls=dofile("lib/live.lua")({
     sync=function(step) change("Sync") requested=step end,
     blue=blue,pale=pale,dim=dim,green=green,gold=gold,violet=violet
 })
+local macroRows={{"heal","Handoff","fmtHeal"},{"incoming","Guild line 1","fmtIncoming"},{"next","Guild line 2","fmtNext"},
+    {"skip","Skip","fmtSkip"},{"ready","Ready","fmtReady"},{"decline","Not ready","fmtDecline"}}
 local sharing=dofile("lib/sharing.lua")({
+    macroRows=macroRows,
     button=button,text=text,at=at,combo=combo,fit=fit,social=social,openLive=openLive,
     blue=blue,pale=pale,dim=dim,green=green,gold=gold,violet=violet
 })
@@ -188,6 +198,7 @@ local function testReport(p,s)
     text(dim,c.owner and "Start opens a separate ready check." or "This test never marks you ready.")
 end
 local function modeLabel(s)
+    if s.manualSelf then return "Manual" end
     if s.mode=="Ready" then return s.needsCheck and "Listening" or "Waiting for call" end
     return s.mode
 end
@@ -204,6 +215,7 @@ local function checkHint(s)
 end
 local function checkSummary(c)
     if c.owner then return ("%d / %d ready"):format(c.count,c.total) end
+    if c.manualSelf and c.response~="Not ready" then return "Use your macros" end
     return c.response and c.response.." sent" or "Please reply"
 end
 local function checkCard(s,small)
@@ -213,7 +225,7 @@ local function checkCard(s,small)
     local w = ui.GetContentRegionAvail()
     local h = (small and 67 or 176)*scale
     ui.DrawRectFilled(x,y,x+w,y+h,0.088,0.132,0.199,1,5*scale)
-    draw(x+12*scale,y+9*scale,accent,"READY CHECK",18)
+    draw(x+12*scale,y+9*scale,accent,c.manualSelf and "MANUAL THIS PULL" or "READY CHECK",18)
     draw(x+w-60*scale,y+9*scale,pale,math.ceil(c.left).."s",18)
     local summary=checkSummary(c)
     if small then
@@ -231,17 +243,22 @@ local function checkCard(s,small)
         if c.owner and s.manual and s.manual[s.order[1]] then
             hint="You run the check. Use Start chain when ready."
             detail=s.order[1].." takes the first turn manually."
+        elseif c.manualSelf then
+            hint="Reply with your Ready macro in visible chat."
+            detail="Choose Not ready to hold the chain."
         end
         draw(x+12*scale,y+119*scale,pale,hint,15)
         draw(x+12*scale,y+141*scale,dim,fit(detail,326),15)
     end
-    local part=c.owner and c.count/c.total or c.response and 1 or 0
+    local part=c.owner and c.count/c.total or c.response and c.response~="Manual" and 1 or 0
     if part>0 then ui.DrawRectFilled(x,y+h-5*scale,x+w*part,y+h,accent[1],accent[2],accent[3],1,2) end
     ui.Dummy(w,h)
 end
 local function replyButtons(p,c)
-    if button("Ready",89,"main") then p.act("reply",c.id,"Ready") end
-    ui.SameLine()
+    if not c.manualSelf then
+        if button("Ready",89,"main") then p.act("reply",c.id,"Ready") end
+        ui.SameLine()
+    end
     if button("Not ready",99,"warn") then p.act("reply",c.id,"Not ready") end
 end
 local function transport(p,s)
@@ -257,6 +274,7 @@ local function transport(p,s)
         ui.SameLine()
         if button("Recheck",s.timed and 72 or 89,"blue") then p.act("check",c.id) end
     elseif c then replyButtons(p,c)
+    elseif s.manualSelf then return
     else
         local started = s.mode == "Running" or s.mode == "Listening" or waiting(s)
         local label = s.needsCheck and ownsCheck(s) and "Start" or started and "Pause" or s.mode=="Paused" and "Resume" or s.canWait and "Ready" or "Start"
@@ -271,23 +289,44 @@ local function transport(p,s)
             or "Return to the first healer on this display.")
     end
 end
-local function coverReply(p,request)
-    if button("Accept cover",121,"main") then p.act("acceptCover",request.id) end
-    if ui.IsItemHovered() then ui.SetTooltip("Accept this turn. Press your heal separately when COVER NOW appears.") end
+local function coverReply(p,s)
+    local request=s.pendingCover
+    if button("Accept cover",s.timed and 102 or 121,s.timed and "blue" or "main") then p.act("acceptCover",request.id) end
+    if ui.IsItemHovered() then
+        ui.SetTooltip(s.timed and "Take the turn without casting. Press Cast heal separately."
+            or "Take the turn and use Call next after your heal.")
+    end
+    if s.timed then
+        ui.SameLine()
+        if button("Cover & Heal",104,"main") then p.act("coverHeal",request.id,s.token) end
+        if ui.IsItemHovered() then ui.SetTooltip("Accept and cast "..s.config.spell.." on "..s.tank.." now.") end
+    end
     ui.SameLine()
-    if button("Decline",91,"warn") then p.act("declineCover",request.id) end
+    if button("Decline",s.timed and 66 or 91,"warn") then p.act("declineCover",request.id) end
 end
 local function resend(p,s)
     if button("Resend call",96,"blue") then p.act("resend",s.resendId) end
     if ui.IsItemHovered() then ui.SetTooltip("Repeat your last handoff without casting or advancing the turn.") end
 end
 local function actions(p,s)
+    if s.manualSelf or s.check and s.check.manualSelf then
+        if button("View macros",120,"blue") then
+            change("Assignments")
+            if s.compact then p.act("full") end
+        end
+        ui.SameLine()
+        local lines=s.macros and s.macros[s.statusName or s.me]
+        local hint=s.check and (lines and lines.ready or "Send your Ready macro.") or "Cast and call manually."
+        text(violet,fit(hint,217))
+        if ui.IsItemHovered() then ui.SetTooltip(hint) end
+        return
+    end
     local request=s.pendingCover
     local label = s.relay and "Call next" or s.mode == "Missed" and "Cast late" or "Cast heal"
     local assigned=s.config.backup~="" and (not s.lane or s.lane==s.config.lane)
     local manual = s.chain and assigned and not s.sharedCover
     if request and request.mine then
-        coverReply(p,request)
+        coverReply(p,s)
     elseif button(label,manual and 102 or 110,"main",s.needsCheck or s.blocked or not s.turn) then p.act("heal",s.token) end
     if s.chain and not (request and request.mine) then
         ui.SameLine()
@@ -315,14 +354,14 @@ local function actions(p,s)
         end
     end
     ui.SameLine()
-    if button("SOS",64,"warn",s.config.channel=="Silent") then p.act("sos",s.token) end
+    if button("SOS",request and request.mine and s.timed and 50 or 64,"warn",s.config.channel=="Silent") then p.act("sos",s.token) end
     if ui.IsItemHovered() then ui.SetTooltip("Ask for extra heals without changing the turn.") end
 end
 local function timer(s)
     if s.check then return checkCard(s,true) end
     local request=s.pendingCover
     local cover = s.covering and s.turn and not s.blocked
-    local idle = waiting(s) or s.needsCheck
+    local idle = s.manualSelf or waiting(s) or s.needsCheck
     local accent = (cover or request or s.blocked or s.mode=="Missed") and gold or idle and green or blue
     local x,y = ui.GetCursorScreenPos()
     local w = ui.GetContentRegionAvail()
@@ -340,7 +379,8 @@ local function timer(s)
         draw(x+12*scale,y+35*scale,gold,fit("Awaiting "..s.config.backup.."    /    "..math.ceil(request.left).."s",235),14)
     elseif idle then
         draw(x+12*scale,y+7*scale,accent,modeLabel(s),21)
-        local detail=s.canTest and s.ucs=="ready" and testEffect(s) or s.needsCheck and checkHint(s)
+        local detail=s.manualSelf and "Follow the visible calls in "..s.config.channel
+            or s.canTest and s.ucs=="ready" and testEffect(s) or s.needsCheck and checkHint(s)
             or "Current   "..s.active.."     /     Next   "..s.next
         draw(x+12*scale,y+35*scale,dim,fit(detail,324),14)
     else
@@ -365,7 +405,7 @@ local function dial(s)
     local x,y = ui.GetCursorScreenPos()
     local w = ui.GetContentRegionAvail()
     local cover = s.covering and s.turn and not s.blocked
-    local idle = waiting(s) or s.needsCheck
+    local idle = s.manualSelf or waiting(s) or s.needsCheck
     local accent = (cover or request or s.blocked or s.mode=="Missed") and gold or idle and green or blue
     local cx,cy = x+84*scale,y+86*scale
     local part = asked and math.min(1,request.left/10) or not idle and s.timed and math.min(1,s.left/s.duration) or 1
@@ -446,7 +486,7 @@ local function compact(p,s,controls)
     actions(p,s)
     if s.chain then
         transport(p,s)
-        if not s.check then
+        if not s.check and not s.manualSelf then
             ui.SameLine()
             if s.canTest then testButton(p,s)
             elseif s.canResend then resend(p,s)
@@ -482,7 +522,7 @@ local function roster(p,s)
                 ui.DrawRectFilled(x,y,x+383*scale,y+27*scale,0.11,0.23,0.36,1,4)
                 ui.DrawRectFilled(x,y,x+3*scale,y+27*scale,0.48,0.78,1,1,2)
             end
-            if button(tostring(i).."##jump"..i,27,who==s.active and "blue" or nil,s.needsCheck) then p.act("jump",i) end
+            if button(tostring(i).."##jump"..i,27,who==s.active and "blue" or nil,s.needsCheck or s.manualSelf) then p.act("jump",i) end
             if ui.IsItemHovered() then ui.SetTooltip("Reset the chain to "..who.." without casting") end
             at(37)
             local manual=s.manual and s.manual[who]
@@ -537,15 +577,18 @@ local function overview(p,s)
     actions(p,s)
     if s.chain then
         transport(p,s)
-        if not s.check then
+        if not s.check and not s.manualSelf then
             ui.SameLine()
             if s.canTest then testButton(p,s)
             elseif s.canResend then resend(p,s)
             else text(dim,c.follow and c.channel~="Silent" and "Follow calls on" or "Local timing") end
         end
         local request=s.pendingCover
-        if request then
-            text(gold,request.mine and fit("Requested by "..request.by..". Accept, then heal manually.",351)
+        if s.check and s.check.manualSelf then
+            text(dim,s.check.response=="Not ready" and "Send Ready by macro or wait for a new check." or "Your opener can also confirm a verbal reply.")
+        elseif s.manualSelf then text(violet,"Follow visible calls on "..fit(s.config.channel,175)..".")
+        elseif request then
+            text(gold,request.mine and fit("Requested by "..request.by..". Accept cover takes the turn only.",351)
                 or fit(("Awaiting %s    /    %ds    /    %s keeps the turn"):format(s.config.backup,math.ceil(request.left),s.scheduled),351))
         elseif s.check then text(dim,s.check.owner and "Recheck clears replies and asks again." or "You can change your reply during this check.")
         elseif s.canTest and s.ucs=="ready" then text(dim,fit("Test comms   /   "..testEffect(s),353))
@@ -579,6 +622,7 @@ local function joinedChannels(api,audience)
     return rooms
 end
 local setup=dofile("lib/setup.lua")({
+    macroRows=macroRows,
     button=button,text=text,at=at,combo=combo,draw=draw,color=color,rooms=joinedChannels,
     blue=blue,pale=pale,dim=dim,green=green,gold=gold,violet=violet,
     activate=function() change("Chain") end,
@@ -587,19 +631,18 @@ local setup=dofile("lib/setup.lua")({
         requested,presetName="Presets",name
     end
 })
-local macroRows={{"heal","Handoff"},{"incoming","Guild line 1"},{"next","Guild line 2"},
-    {"skip","Skip"},{"ready","Ready"},{"decline","Not ready"}}
 local function assignments(p,s)
     local c = s.config
     text(blue,"TANK TEAM")
     ui.TextWrapped(s.chain and (c.target..(c.second~="" and " + "..c.second or "").."   /   "..c.order) or target(s).."   /   "..s.me)
     if s.chain then text(violet,"Backup    "..(c.backup ~= "" and c.backup or "Unassigned")) end
-    if s.macros and (c.manual or "")~="" then
+    local manual=s.manualNames or c.manual or ""
+    if s.macros and manual~="" then
         ui.Separator()
         text(violet,"MANUAL MACROS")
         text(dim,"Use Handoff or both guild lines in order. The healer casts separately. Use the other calls individually.")
         if c.channel:sub(1,1)=="@" then text(gold,"Each player must use their own /number for "..c.channel..". Check /list.") end
-        for who in c.manual:gmatch("[^,%s]+") do
+        for who in manual:gmatch("[^,%s]+") do
             local lines=s.macros[who]
             if lines then
                 text(pale,who)
@@ -787,10 +830,13 @@ local function full(p,s,api)
     elseif s.pendingCover and page~="Chain" then
         local request=s.pendingCover
         local title=request.mine and "COVER REQUEST" or "AWAITING "..s.config.backup
-        text(gold,fit(("%s    /    %ds    /    For %s on %s"):format(title,math.ceil(request.left),s.scheduled,s.tank),495))
+        local detail=("%s   /   %ds   /   For %s on %s"):format(title,math.ceil(request.left),s.scheduled,s.tank)
+        if request.mine and s.timed then detail=detail.."   /   "..s.config.spell end
+        text(gold,fit(detail,request.mine and s.timed and 433 or 495))
+        if ui.IsItemHovered() then ui.SetTooltip(detail) end
         if request.mine then
-            at(520)
-            coverReply(p,request)
+            at(s.timed and 453 or 520)
+            coverReply(p,s)
         elseif request.canCancel then
             at(620)
             if button("Cancel cover",126,"blue") then p.act("cancelCover",request.id) end
@@ -799,7 +845,7 @@ local function full(p,s,api)
         text(gold,"COVER NOW   /   "..s.tank.."     Open Chain to take this turn.")
     else
         local note=message or (offer and (offer.."   /   Review in Sync")) or s.message
-        if page~="Chain" and (s.canResend or s.sharedStatus) then
+        if page~="Chain" and not s.manualSelf and (s.canResend or s.sharedStatus) then
             text(s.mode=="Missed" and gold or blue,fit(note,505))
             if ui.IsItemHovered() then ui.SetTooltip(note) end
             if s.canResend then at(524) resend(p,s) end

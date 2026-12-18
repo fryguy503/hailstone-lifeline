@@ -831,6 +831,48 @@ ui.Button=savedButton
 assert(state.snapshot().mode=="Listening" and casts==3)
 print("Modern call relay still launches without a cast action")
 
+-- Cover & Heal requests one cast and hands the turn directly to the next
+-- rotation member. A relay has no spell and offers only Accept or Decline.
+do
+    local function request(plan,compact)
+        plan.compact=compact
+        assert(state.act("save",plan))
+        local leader,answer,begin,others,finish=raid()
+        leader.act("run")
+        answer()
+        draw("Ready")
+        begin(nil,true)
+        leader.act("cover")
+        assert(state.snapshot().pendingCover.mine)
+        return leader,others.Mira,finish
+    end
+    local cast=host.cast
+    function host.cast(spell,aim,tank,accept)
+        assert(spell=="Nature's Touch" and aim=="tank" and tank=="Thorne")
+        assert(accept() and state.snapshot().covering)
+        return cast(spell,aim,tank)
+    end
+    backup.channel="Raid"
+    for _,compact in ipairs({false,true}) do
+        local leader,nextPlayer,finish=request(backup,compact)
+        local before=casts
+        draw("Cover & Heal")
+        assert(casts==before+1 and nextPlayer.snapshot().turn and not leader.snapshot().pendingCover)
+        assert(state.snapshot().mode=="Standby" and not state.snapshot().covering)
+        finish()
+    end
+    local _,_,finish=request(engine.presets.apply(backup,"Call relay"),false)
+    function ui.Button(label,...)
+        assert(label~="Cover & Heal","A relay backup cannot cast")
+        return savedButton(label,...)
+    end
+    draw("Decline")
+    ui.Button=savedButton
+    finish()
+    host.cast=cast
+end
+print("Modern Cover & Heal in both views and relay exclusion passed")
+
 -- A manual first turn and a Lifeline check lead are separate roles. Drive
 -- both clients through the same view, passing only the selected test traffic.
 do
@@ -928,9 +970,124 @@ do
     draw("Start chain")
     ui.Button=savedButton
     assert(not lead.snapshot().check and not lead.snapshot().turn and lead.snapshot().active=="Aldren")
+
+    -- The plan can carry custom formats before any player needs a macro.
+    draw("Setup")
+    draw("2   Team & spell")
+    inputs={["##order"]="Liora, Mira",["##manual"]=""}
+    draw("Macro formats")
+    inputs={}
+    local fields={}
+    local input=ui.InputText
+    function ui.InputText(id,v,limit)
+        if id:find("##fmt",1,true) then
+            fields[id:sub(3)]=v
+            assert(limit==96)
+        end
+        return input(id,v)
+    end
+    draw()
+    for key,line in pairs(lead.snapshot().formatDefaults) do assert(fields[key]==line) end
+    inputs={["##fmtReady"]="/gsay Ready {slot} {tank}"}
+    draw()
+    inputs={}
+    contents={}
+    draw()
+    assert(shown("slash command"))
+    draw("Review plan")
+    disabled("Save plan")
+    draw("3   Timing & calls")
+    draw("Macro formats")
+    draw("Restore defaults")
+    draw()
+    assert(fields.fmtReady==lead.snapshot().formatDefaults.fmtReady)
+    local formats={
+        fmtHeal="CH {slot} {healer} on {tank} - {next} next!",
+        fmtSkip="Skip {slot} on {tank} - {next} next!",
+        fmtReady="Ready {slot} on {tank}",
+        fmtDecline="Hold {slot} on {tank}",
+        fmtIncoming="{marker} INC on %T {marker}",
+        fmtNext="{marker} Next up {next}!"
+    }
+    for key,line in pairs(formats) do inputs["##"..key]=line end
+    draw()
+    inputs={}
+    contents={}
+    draw()
+    assert(shown("CH 2 Mira on Thorne - Liora next!") and shown("22222 INC on %T 22222"))
+    assert(not shown("/gsay") and lead.config.fmtHeal=="")
+    ui.InputText=input
+    draw("Review plan")
+    draw("Save plan")
+    assert(lead.config.manual=="")
+    for key,line in pairs(formats) do assert(lead.config[key]==line) end
+    assert(peer.act("save",lead.config))
+    draw("Sync")
+    contents={}
+    draw("Distribute")
+    assert(shown("Custom macro formats"))
+    draw("Chain")
+    local function switch(start)
+        draw(start)
+        local check=lead.snapshot().check
+        assert(check.canManual.Mira and check.replies.Mira=="Waiting")
+        peer.receive("Liora","Hidden UCS",hidden[#hidden])
+        draw("Use manual##useManualMira")
+        assert(check.replies.Mira=="Manual" and not check.complete and not check.canManual.Mira)
+        assert(lead.snapshot().manualNames=="Mira" and lead.config.manual=="")
+        assert(public[#public]:find("Ready 2 on Thorne",1,true))
+        peer.receive("Liora","Hidden UCS",hidden[#hidden])
+        assert(peer.snapshot().check.manualSelf and peer.snapshot().check.response=="Manual")
+    end
+    switch("Start")
+    contents={}
+    draw("Assignments")
+    assert(shown("/gsay Ready 2 on Thorne") and shown("/gsay CH 2 Mira on Thorne - Liora next!"))
+    draw("Review on Chain")
+    disabled("Start chain")
+    state=peer
+    function ui.Button(label,...)
+        assert(label~="Ready" and label~="Cast heal" and label~="Cover" and label~="SOS")
+        return savedButton(label,...)
+    end
+    draw("Compact")
+    contents={}
+    draw()
+    assert(shown("/gsay Ready 2 on Thorne"))
+    draw("View macros")
+    assert(not peer.snapshot().compact)
+    draw("Not ready")
+    ui.Button=savedButton
+    lead.receive("Mira","Hidden UCS",hidden[#hidden])
+    state=lead
+    draw("Review on Chain")
+    assert(lead.snapshot().check.replies.Mira=="Not ready")
+    function ui.Button(label,...)
+        assert(label~="Use manual##useManualMira" and label~="Confirm##manualMira")
+        return savedButton(label,...)
+    end
+    draw()
+    ui.Button=savedButton
+    switch("Recheck")
+    draw("Confirm##manualMira")
+    assert(lead.snapshot().check.complete)
+    draw("Start chain")
+    peer.receive("Liora","Hidden UCS",hidden[#hidden])
+    state=peer
+    assert(peer.snapshot().manualSelf and not peer.snapshot().check)
+    function ui.Button(label,...)
+        assert(label~="Called" and label~="Skip" and label~="Cast heal" and label~="Cover" and label~="SOS")
+        return savedButton(label,...)
+    end
+    draw("View macros")
+    contents={}
+    draw()
+    assert(shown("/gsay Hold 2 on Thorne") and shown("/gsay 22222 Next up Liora!"))
+    ui.Button=savedButton
     state=original
 end
 print("Modern split channels, test receipts and the manual first healer passed")
+print("Modern custom macro formats and one-pull manual switch with explicit readiness passed")
 
 local savedVisibility
 function host.saveWindow(visible) savedVisibility=visible return true end

@@ -561,6 +561,7 @@ test("split hotkeys require UCS, preserve the visible channel and always follow 
         local data=share(legacy,"Raid")[1]:match("1/1 (.+)$")
         assert(select(2,data:gsub("|",""))==14)
         c.internal=true
+        c.fmtIncoming="{marker} INC CH on %T {marker}"
         local lead,peer=withUcs("Liora",c),withUcs("Mira")
         local id=lead.view().id
         assert(id==engine.tag(data.."|UCS") and id~=legacy.view().id)
@@ -646,6 +647,7 @@ test("manual slots stay in order but get no offers and do not count toward team 
     assert(lead.act("send",engine.hidden,v.id))
     lead.flush(mira)
     local frame=lead.frames[#lead.frames]
+    assert(frame:match("|UCS|Mira,Tamsin$"))
     tamsin.receive("Liora",engine.hidden,frame)
     assert(not mira.view().offer and not mira.view().accepted and not mira.act("ready",previous))
     assert(not tamsin.view().offer and mira.notices==1 and tamsin.notices==1)
@@ -678,6 +680,92 @@ test("paired manual first slots do not hide other lanes or change healer numbers
     local o=assert(peer.view().offer)
     assert(o.slot.role=="B2" and o.slot.next=="Mira" and o.config.manual==c.manual)
     assert(peer.act("accept",o.ticket) and peer.view().id==lead.view().id)
+end)
+
+local socials={
+    fmtHeal="LL_{slot} {healer} CH on {tank} - {next} next!",
+    fmtSkip="LL {slot} Skip on {tank} - {next} next!",
+    fmtReady="RL {slot} Ready on {tank}",
+    fmtDecline="RL {slot} Not ready on {tank}",
+    fmtIncoming="{marker} Casting on %T {marker}",
+    fmtNext="{marker} {next} you're up!! {marker}"
+}
+
+test("custom socials survive a hotkey review without manual slots and never use visible chat",function()
+    local c=plan()
+    c.internal,c.channel=true,"@Heal_Team"
+    for key,value in pairs(socials) do c[key]=value end
+    local lead,peer=withUcs("Liora",c),withUcs("Mira")
+    local id=lead.view().id
+    for _,route in ipairs({"Raid","Group","Tells","/1 Heal_Team"}) do
+        assert(not lead.act("send",route,id) and lead.view().queued==0)
+    end
+    assert(lead.act("send",engine.hidden,id))
+    lead.flush(peer)
+    local copy=client("Mira")
+    for _,frame in ipairs(lead.frames) do
+        copy.receive("Liora","Raid",(frame:gsub("^SY1 P ","[LL SY1] P Liora ")))
+    end
+    assert(not copy.view().offer and not copy.saved and copy.notices==0)
+    local o=assert(peer.view().offer)
+    assert(o.config.manual=="" and o.config.channel==c.channel and not peer.saved)
+    for key,value in pairs(socials) do assert(o.config[key]==value,key) end
+    assert(peer.act("accept",o.ticket) and peer.view().id==id and #peer.out==0)
+    for key,value in pairs(socials) do assert(peer.saved[key]==value,key) end
+    c.fmtNext=""
+    assert(lead.state.act("save",c) and lead.view().id~=id and lead.view().updated)
+    assert(not lead.act("send",engine.hidden,id))
+end)
+
+test("the social extension rejects noncanonical text, invalid commands and missing fields",function()
+    local peer=withUcs("Mira")
+    local base=share(client("Liora",plan()),"Raid")[1]:match("1/1 (.+)$")
+    local ready="Ukwge3Nsb3R9IFJlYWR5IG9uIHt0YW5rfQ"
+    local function offer(suffix)
+        local data=base.."|UCS1||||"..suffix
+        assert(#data<=144)
+        peer.receive("Liora",engine.hidden,("SY1 P 1 %s 1/1 %s"):format(engine.tag(data),data))
+        return peer.view().offer
+    end
+    for _,suffix in ipairs({"|||",ready.."||",ready.."||||",ready:sub(1,-2).."R|||",
+        "A|||","A:|||","L2Nhc3QgMQ|||"}) do
+        assert(not offer(suffix) and peer.notices==0)
+    end
+    local o=assert(offer(ready.."|||"))
+    assert(o.config.fmtReady==socials.fmtReady and o.config.fmtSkip=="" and o.config.fmtNext=="")
+end)
+
+test("full-length socials and a large staggered roster fit UCS and reassemble before expiry",function()
+    local c=plan("Staggered CCH")
+    local order,gaps={"Liora","Mira"},{}
+    for i=3,34 do order[i]="Aid"..string.char(65+i//26,65+i%26) end
+    for i=1,#order do gaps[i]="59.125" end
+    c.order,c.gaps=table.concat(order,", "),table.concat(gaps,",")
+    c.internal,c.manual=true,table.concat(order,", ",3)
+    c.channel,c.spell="@"..("A"):rep(64),("S"):rep(80)
+    c.target,c.backup=("T"):rep(32),("B"):rep(32)
+    for key,value in pairs(socials) do c[key]=value..("!"):rep(96-#value) end
+    local lead,peer=withUcs("Liora"),withUcs("Mira")
+    function lead.epoch() return 9999999999 end
+    local label=("A"):rep(32)
+    assert(lead.library.action("create",label,c).ok)
+    local review=assert(lead.act("previewPreset",label))
+    assert(not lead.act("sendPreset","Raid",review))
+    assert(lead.act("sendPreset",engine.hidden,review))
+    local count=lead.view().queued
+    assert(count>10 and count<=14)
+    for i=1,count do
+        lead.ms,peer.ms=lead.ms+1300,peer.ms+1300
+        lead.sync.pulse()
+        peer.receive("Liora",engine.hidden,lead.frames[i])
+        if i<count then assert(not peer.view().presetOffer) end
+    end
+    assert(#lead.frames[10]==176 and #lead.out==0 and #peer.out==0 and #peer.frames==0)
+    local o=assert(peer.view().presetOffer)
+    assert(peer.act("importPreset",o.ticket,label))
+    local saved=makeLibrary(engine,peer).action("load",label).config
+    assert(saved.manual==c.manual and saved.order==c.order and saved.channel==c.channel)
+    for key in pairs(socials) do assert(saved[key]==c[key],key) end
 end)
 
 test("split preset copies use UCS, retain the selected chat route and expire on audience changes",function()

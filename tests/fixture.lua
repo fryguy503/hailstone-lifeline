@@ -29,7 +29,7 @@ return function(mode)
     local host=fake(mode=="review" and "Nysera" or "Liora")
     local controls=({tank="Tank",delay="Delay",permissions="Permissions"})[mode]
     local continuous=controls or mode=="sync" or mode=="review" or mode=="continuous" or mode=="compact" or mode=="full"
-    local split=mode=="team" or mode=="continuous" or mode=="plan"
+    local split=mode=="team" or mode=="continuous" or mode=="plan" or mode=="macros"
     if split then host.ucsAudience="LLRaid12345678" end
     local e = engine.new(host, {
         style="Timed CCH",target="Thorne",spell="Complete Heal",order="Liora, Aldren, Nysera, Caelis, Mira",
@@ -140,7 +140,7 @@ return function(mode)
         if mode=="alerts" then s.initialTab="Alerts" end
         if controls then s.initialTab,s.initialLive="Live",controls end
         s.libraryRevision=library.revision
-        s.initialStep=({setup=1,team=2,continuous=3,plan=4,presets=5})[mode]
+        s.initialStep=({setup=1,team=2,continuous=3,plan=4,presets=5,macros=6})[mode]
         if s.initialStep then s.initialTab="Setup" end
         if mode=="sync" or mode=="review" then s.initialTab="Sync" end
         return s
