@@ -1,15 +1,15 @@
 hailstone-addon 1
 name lifeline
 kind script
-version 0.5.2
+version 0.6.0
 min_client 0.7.3-beta
 author Fryguy
-description Manual healing rotations, live tank and delay changes, shared hotkeys and quiet raid coordination for Modern.
+description Manual heal chains with a ready check, one-turn backup calls, live raid controls and shared hotkeys for Modern.
 caps read,commands,target,actions,chat,events,ui
 required_tlos Me,Spawn,Target
 suggested_tlos Plugin,SentinelNotify
 wants sentinel 1.0.3
-notes https://github.com/fryguy503/hailstone-lifeline/releases/tag/v0.5.2
-package any 64645 3408cf84b43ece84a531046ff1af339c914b9fad03dfcb7c89a25a39d1a624d4 https://github.com/fryguy503/hailstone-lifeline/releases/download/v0.5.2/lifeline-0.5.2.zip
+notes https://github.com/fryguy503/hailstone-lifeline/releases/tag/v0.6.0
+package any 69425 9ae4c5677a47f1cf19e9f7ee82ff85e93339c73c8a868c4d8f95fe69cd8bca71 https://github.com/fryguy503/hailstone-lifeline/releases/download/v0.6.0/lifeline-0.6.0.zip
 key 43d4d53f6cac849672f159213291639dcb7d3f4a1a3c77f5f0fbca40b22596dd
-signature c9465e426adfa60c283a48f187bed56151a74e42aa13baa3c9e798e945602f80f47bdc38e38dd1efe7c1d43eee5008a1ebb1ff5a388e3fcd86c22f232f3e690f
+signature 06333a630110362f5b56627e8fd9e30893f789d2d456185454ddaa2fcb6e64542adedb5cc33f0ab2dfe3eb678ec7dd1e2aab5e07df469397db9ec92d4464c90e

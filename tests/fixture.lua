@@ -100,9 +100,26 @@ return function(mode)
         e = engine.new({me="Liora",preview=true,now=function() return time end,
             present=function() return false end, save=forbidden,cast=forbidden,send=forbidden},config)
         e.current="Thorne"
-    else
+    elseif mode=="full" or mode=="compact" then
+        -- Start the preview through the same check as a raid, with synthetic peers.
+        local request
+        host.send=function(line) request=assert(line:match("^/rsay (.+)$")) return true end
         e.act("run")
-        if mode=="full" or mode=="compact" then e.act("status","Mira","Break") end
+        local id=e.snapshot().check.id
+        for _,name in ipairs({"Aldren","Nysera","Caelis","Mira","Brom"}) do
+            local h=fake(name)
+            h.send=function(line)
+                e.receive(name,"Tell next",assert(line:match("^/tell Liora (.+)$")))
+                return true
+            end
+            local peer=engine.new(h,e.config)
+            peer.receive("Liora","Raid",request)
+            peer.act("reply",id,"Ready")
+        end
+        e.act("begin",id)
+        assert(e.snapshot().mode=="Running")
+        host.send=forbidden
+        e.act("status","Mira","Break")
     end
     time=time+1200
     local snapshot=e.snapshot

@@ -3,6 +3,7 @@ local engine = dofile("lifeline/engine.lua")
 engine.presets = dofile("lifeline/presets.lua")
 local ms,casts,calls = 0,0,0
 local host = {me="Liora", now=function() return ms end, save=function() return true end,
+    epoch=function() return 1700000000+ms//1000 end,
     canSend=function() return true end,
     present=function() return true end,
     cast=function() casts=casts+1 return true end, send=function() calls=calls+1 end}
@@ -65,6 +66,44 @@ local function draw(button)
     window()
     assert(not click, "Missing UI control "..tostring(click))
 end
+
+-- Route a real ready check and its private replies between the visible window
+-- and the rest of a synthetic raid. Leave the test's ordinary chat counts intact.
+local function raid()
+    local c=state.config
+    local peers,previous={[host.me]=state},host.send
+    local function sender(who)
+        return function(line)
+            local dest,body=line:match("^/tell (%a+) (.+)$")
+            if dest then peers[dest].receive(who,"Tell next",body)
+            else
+                for name,peer in pairs(peers) do
+                    if name~=who then peer.receive(who,"Raid",assert(line:match("^/rsay (.+)$"))) end
+                end
+            end
+            return true
+        end
+    end
+    for who in (c.order..","..c.backup):gmatch("%a+") do
+        if who~=host.me then
+            local h={me=who,now=host.now,epoch=host.epoch,present=host.present,canSend=host.canSend,send=sender(who)}
+            peers[who]=engine.new(h,c)
+        end
+    end
+    host.send=sender(host.me)
+    local lead=peers[state.snapshot().order[1]]
+    local function ready()
+        for _,peer in pairs(peers) do
+            if peer~=lead and peer~=state then peer.act("reply",peer.snapshot().check.id,"Ready") end
+        end
+    end
+    local function finish()
+        if lead==state then draw("Start chain") else lead.act("begin",lead.snapshot().check.id) end
+        assert(not state.snapshot().needsCheck and not state.snapshot().check)
+        host.send=previous
+    end
+    return lead,ready,finish,peers
+end
 draw()
 draw("Next   /   Team & spell")
 draw("Next   /   Timing & calls")
@@ -86,8 +125,34 @@ assert(slots[3].lines[1]==state.draft("heal").line and not pickup)
 draw("Pick up social 4")
 assert(pickup==3)
 draw("Chain")
+local _,ready,finish,peers=raid()
+local function disabled(label)
+    local action=state.act
+    state.act=function() error("Expected disabled "..label) end
+    draw(label)
+    state.act=action
+end
+disabled("Cast heal")
+disabled("Skip")
+disabled("Cover")
+disabled("2##jump2")
 draw("Start")
+local check=state.snapshot().check
+assert(check.owner and check.count==1 and check.total==3 and check.left==60)
+disabled("Start chain")
+peers.Aldren.act("reply",check.id,"Not ready")
+local replies={}
+function ui.TextColored(_,_,_,_,label) replies[label]=true end
+draw()
+assert(replies.Aldren and replies["Not ready"] and replies.Brom and replies.Waiting)
+draw("Recheck")
+assert(state.snapshot().check.id~=check.id and state.snapshot().check.replies.Aldren=="Waiting")
 draw("Compact")
+ready()
+assert(state.snapshot().check.complete and casts==0 and calls==0)
+finish()
+assert(state.snapshot().mode=="Running")
+print("Modern opener checks the full team, reviews replies, rechecks and starts from compact view")
 ms=10000
 draw()
 assert(state.snapshot().mode=="Missed" and casts==0 and calls==0)
@@ -111,7 +176,8 @@ local c=engine.presets.apply(state.config,"No downtime CCH")
 c.order,c.target="Aldren, Mira, Liora, Tamsin, Cora","Vera"
 local h={me="Aldren",now=host.now,canSend=host.canSend,present=host.present,
     send=function(line) sync.receive("Aldren","Raid",line:match("%[LL .+$")) end}
-local leader=connect(engine,h,engine.new(h,c))
+local opener=engine.new(h,c)
+local leader=connect(engine,h,opener)
 assert(leader.action("send","Raid",leader.action("view").id))
 leader.pulse()
 assert(state.snapshot().inbox and not slots[4] and calls==3 and casts==1)
@@ -153,8 +219,44 @@ draw("Save alerts")
 assert(not host.settings.enabled)
 print("Modern opt-in, category selection, preview and opt-out passed")
 
+local display={}
+function ui.DrawText(_,_,_,_,_,_,label) display[label]=true end
+local function checkWaiting(expected)
+    display={}
+    draw()
+    assert(display[expected],expected.." missing from the rotation")
+    for label in pairs(display) do assert(not label:match("^%d+%.%ds$"),"Unexpected countdown: "..label) end
+end
+draw("Chain")
+checkWaiting("Ready")
+draw("Pause")
+assert(state.snapshot().mode=="Paused")
+draw("Resume")
+draw("Compact")
+ms=ms+60000
+checkWaiting("Ready")
+draw("Full")
+state.act("stop")
+draw("Ready")
+assert(state.snapshot().mode=="Ready")
+local lead,others,launch=raid()
+lead.act("run")
+disabled("Called")
+draw("Compact")
+draw("Not ready")
+assert(lead.snapshot().check.replies.Liora=="Not ready")
+draw("Full")
+draw("Assignments")
+draw("Ready")
+assert(lead.snapshot().check.replies.Liora=="Ready")
+others()
+launch()
+draw("Chain")
+state.receive("Aldren","Raid",assert(opener.draft("heal").chat:match("^/rsay (.+)$")))
+assert(state.snapshot().active=="Mira" and state.snapshot().mode=="Running")
+print("Modern follower waits in both views and joins on the first matching call")
+
 -- A preset can be changed and shared during a rotation without resetting the healer or the clock.
-state.act("run")
 local before=state.snapshot()
 draw("Setup")
 draw("My presets  (1)")
@@ -595,6 +697,46 @@ draw("Accept plan")
 assert(latest("accept").live==true)
 assert(calls==5 and casts==1 and #frames==2 and state.snapshot().token==original.token)
 print("Modern distribution uses quiet UCS by default and exposes independent live consent on each offer")
+
+local backup=engine.defaults("Liora")
+backup.target,backup.order,backup.backup,backup.spell="Thorne","Aldren, Mira","Liora","Nature's Touch"
+assert(state.act("save",backup))
+draw("Chain")
+checkWaiting("Standby")
+draw("Compact")
+ms=ms+60000
+checkWaiting("Standby")
+local caller,cleric,start=raid()
+caller.act("run")
+cleric()
+assert(not caller.snapshot().check.complete)
+draw("Ready")
+start()
+caller.act("cover")
+local function checkCover()
+    display={}
+    draw()
+    assert(display["COVER NOW"] and display.Thorne and calls==5 and casts==1)
+end
+checkCover()
+draw("Full")
+checkCover()
+contents={}
+draw("Assignments")
+assert(shown("COVER NOW") and shown("Thorne"))
+draw("Chain")
+draw("Cast heal")
+assert(calls==6 and casts==2 and state.snapshot().active=="Mira")
+checkWaiting("Standby")
+draw("Cover")
+assert(calls==7 and casts==2 and state.snapshot().covering)
+draw("Reset")
+assert(state.snapshot().active=="Aldren" and state.snapshot().mode=="Standby" and state.snapshot().needsCheck)
+backup.channel="Tell next"
+assert(state.act("save",backup))
+draw("Local cover")
+assert(calls==7 and casts==2 and state.snapshot().covering)
+print("Modern standby, cover notification in both views and other tabs, one-turn cast, reset and local cover passed")
 
 local savedVisibility
 function host.saveWindow(visible) savedVisibility=visible return true end

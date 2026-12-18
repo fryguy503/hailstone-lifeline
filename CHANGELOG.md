@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+- Update the whole team for shared rotations. **Start** opens a 60-second ready check. The first healer sees individual replies, including the backup's. **Start chain** unlocks when everyone confirms. Every heal still takes a press.
+- Followers wait for the opening handoff. Backups stay on **Standby** without missed-turn alerts. **Cover** calls the assigned backup for the current healer and tank for one turn. **SOS** leaves the rotation unchanged.
+- Use **Follow matching calls** with Group, Raid, a shared joined channel or Hidden UCS. **Local cover** identifies manual setups. See the [player FAQ](FAQ.md).
+
 ## 0.5.2
 
 - Lifeline remembers whether you left the window open or closed for each character on each server. You can close it before saving a plan and reopen it with `/lifeline`.

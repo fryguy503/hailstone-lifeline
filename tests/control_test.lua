@@ -3,6 +3,7 @@ local engine=dofile("lifeline/engine.lua")
 engine.presets=dofile("lifeline/presets.lua")
 local link=dofile("lifeline/sync.lua")
 local control=dofile("lifeline/control.lua")
+local start=dofile("tests/start_chain.lua")
 local checks=0
 local function test(label,fn)
     local ok,err=pcall(fn)
@@ -87,7 +88,8 @@ test("single quiet channel, independent visible call and no double handoff or SO
         local a,b=pair(nil,channel)
         local alerts=0
         b.state.alert=function(kind) if kind=="sos" then alerts=alerts+1 end end
-        a.state.act("run") b.state.act("run")
+        start(engine,{a.state,a.lines},{b.state,b.lines})
+        assert(b.state.mode=="Ready")
         local token=a.state.snapshot().token
         assert(#a.lines==0 and #b.lines==0)
         a.state.act("heal",token)
@@ -107,7 +109,8 @@ end)
 test("live tank and delay preserve approved buttons, current countdown and saved plan",function()
     local a,b=pair()
     local token=b.state.snapshot().token
-    b.state.act("run")
+    start(engine,{a.state,a.lines},{b.state,b.lines})
+    b.state.receive("Liora","Raid","Healing Thorne - Mira next in 3.0s")
     b.pulse(900)
     local before=b.state.snapshot()
     assert(not b.adjust("target","Vera") and not b.permit("Everyone"))
@@ -121,9 +124,8 @@ test("live tank and delay preserve approved buttons, current countdown and saved
     assert(s.tank=="Vera" and s.token==token and s.gaps[1]==2.4 and s.cycle==9.6)
     assert(b.saved.target=="Thorne" and b.saved.interval==3 and b.saves==1)
     assert(#a.casts==0 and #b.casts==0 and #a.lines==0 and #b.lines==0)
-    b.state.act("mark")
-    assert(b.state.snapshot().left==2400)
     b.state.act("heal",token)
+    assert(b.state.snapshot().left==2400)
     assert(#b.casts==1 and b.casts[1]=="Vera" and b.lines[1]:find("2.4s",1,true))
     assert(b.act("leaveLive",b.view().token))
     assert(not b.view().active and b.state.snapshot().tank=="Thorne" and b.state.snapshot().mode=="Stopped")

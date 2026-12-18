@@ -195,8 +195,8 @@ return function(u)
         ["Raid"]="Everyone in your raid sees the /rsay call. Hidden UCS can carry sync data separately.",
         ["Group"]="Your group sees the /gsay call. Hidden UCS can carry sync data separately.",
         ["Hidden UCS"]="Enable Hidden UCS in Sync on each client. Matching plans receive handoffs without a chat line. The channel is shared.",
-        ["Tell next"]="Only the next healer gets a private tell. Others track turns locally.",
-        ["Silent"]="No chat or SOS. Advance other healers' turns with Called."
+        ["Tell next"]="Only the next healer gets a private tell. Cover stays local. Use a shared channel to notify a backup.",
+        ["Silent"]="No chat or SOS. Cover stays local. Use Called to advance other healers' turns."
     }
     local function timing(p,s,api)
         local chain=isChain(edit)
@@ -238,7 +238,7 @@ return function(u)
                 text(dim,"Backup lane")
                 at(120)
                 edit.lane=combo("lane",edit.lane==1 and "A" or "B",{"A","B"},72)=="A" and 1 or 2
-                hint("Start each lane separately. Players in the rotation follow their own lane.")
+                hint("Each lane starts separately. The backup joins checks and cover requests in the selected lane.")
             end
         elseif chain then hint("Press Call next to hand off. Use your usual spell button to heal.")
         else hint("You decide when to press. Choose Silent for a heal without a chat message.") end
@@ -259,7 +259,9 @@ return function(u)
             (joined and "Lifeline follows the channel name if your local number changes." or "Join this channel before casting. Check your channel number with /list."))
         if chain and edit.channel~="Silent" then
             edit.follow=ui.Checkbox("Follow matching calls",edit.follow)
-            hint("Move the timer when the expected healer calls. A call never casts.")
+            if not edit.follow then hint("Start your own display. Incoming handoffs and cover requests are ignored.")
+            elseif edit.channel=="Tell next" then hint("Only the opener presses Start. The other healers wait for their own tells.")
+            else hint("The opener presses Start. Everyone else, including the backup, answers within 60 seconds. Once all are ready, the opener presses Start chain.") end
         end
         if edit.channel=="Hidden UCS" then
             text(s.ucs=="ready" and green or gold,"Hidden UCS  /  "..(s.ucs or "unsupported").."  /  "..(s.ucsAudience or ""))
@@ -293,10 +295,19 @@ return function(u)
             end
             if isChain(edit) then
                 local role="You coordinate this chain. Only the current healer can take a turn."
-                if s.me:lower()==edit.backup:lower() then role="You are the backup. Use Cover to take a turn." end
+                local follow=edit.follow and edit.channel~="Silent"
+                if s.me:lower()==edit.backup:lower() then
+                    role=follow and edit.channel~="Tell next" and "Answer the ready check. Stay on Standby until COVER NOW, then take one turn."
+                        or "You are the backup. Arrange cover manually or follow calls on a shared channel."
+                end
                 for i,name in ipairs(plan.order) do
                     if name:lower()==s.me:lower() then
                         role=("Your turn is %d. Pass to %s."):format(i,plan.order[i%plan.count+1])
+                        if follow and edit.channel~="Tell next" then
+                            role=role..(i==1 and " Press Start to check readiness, then Start chain when everyone replies Ready."
+                                or " Answer the ready check and wait for a handoff.")
+                        elseif i==1 then role=role.." Press Start to open."
+                        elseif follow then role=role.." Wait for your tell." end
                     end
                 end
                 hint(role)

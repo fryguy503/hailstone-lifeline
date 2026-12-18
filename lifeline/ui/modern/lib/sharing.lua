@@ -200,7 +200,7 @@ return function(u)
         else
             text(dim,"Share via sends the plan. Setup selects the call channel for each press.")
         end
-        text(dim,"Ready is a healer's reply. Check your own spell and hotbar before starting.")
+        text(dim,"Mark ready confirms hotkeys. The opener checks the chain separately with Start.")
     end
 
     -- Match the public fields actually carried by chat. Never show a local note
@@ -372,14 +372,21 @@ return function(u)
         if ui.BeginChild("OfferLines",0,(item.live and 118 or 167)*scale,true) then lines(item.drafts) end
         ui.EndChild()
         if c.preset~="" and c.channel~="Silent" then
-            follow=ui.Checkbox("Follow matching handoff calls",follow)
+            follow=ui.Checkbox("Follow matching calls",follow)
+            if ui.IsItemHovered() then
+                ui.SetTooltip(c.channel=="Tell next" and "Wait for your own tell. Cover stays local."
+                    or "Answer the opener's ready check within 60 seconds. Each heal still needs a press.")
+            end
             if item.live then ui.SameLine() end
         end
         if item.live then
             followLive=ui.Checkbox("Follow live changes",followLive==true)
             text(gold,"Authorized raid members can change the planned tank and timing. Every heal still needs a press.")
         end
-        text(dim,"Accept replaces your plan and resets timing. Save buttons separately.")
+        if follow and c.preset~="" and c.channel~="Silent" then
+            text(dim,c.channel=="Tell next" and "Accept replaces your plan. Only the next healer gets a tell. Cover stays local."
+                or "Accept replaces your plan. The opener checks everyone, including the backup, before starting.")
+        else text(dim,"Accept replaces your plan and resets timing. Save buttons separately.") end
         local blocked=(item.route==hidden or c.channel==hidden) and s.ucs~="ready"
         if button("Accept plan",143,"main",s.preview or blocked) and
             p.sync("accept",item.ticket,item.live and {follow=follow,live=followLive==true} or follow) then
@@ -403,7 +410,10 @@ return function(u)
         local list=localDrafts(p)
         local a=v.accepted
         text(blue,(a and ("FROM   "..a.sender) or "LOCAL PLAN").."    /    "..(a and a.id or v.id))
-        at(340) text(dim,"Use the display or place your own hotbuttons.")
+        at(340) text(dim,s.needsCheck and "Mark ready confirms hotkeys. Answer the check separately."
+            or s.mode=="Standby" and s.sharedCover and "Standby. Watch for COVER NOW on the Chain tab."
+            or s.mode=="Ready" and "Ready. Open Chain and wait for a matching call."
+            or "Use the display or place your own hotbuttons.")
         if a then
             local blocked=a.route==hidden and s.ucs~="ready"
             if button(a.ready and "Resend ready" or "Mark ready",143,"blue",s.preview or blocked) then p.sync("ready",a.ticket) end

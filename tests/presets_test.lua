@@ -1,6 +1,7 @@
 -- Synthetic rotations and a manual clock. Run from the add-on root.
 local P = dofile("lifeline/presets.lua")
 local E = dofile("lifeline/engine.lua")
+local start=dofile("tests/start_chain.lua")
 E.presets = P
 local count = 0
 local function test(title, check)
@@ -110,7 +111,7 @@ end)
 
 test("zero only changes the cue and downtime never silently changes spacing", function()
     local e,h = fixture("Liora",draft("No downtime CCH"))
-    e.act("run")
+    start(E,{e,h.calls})
     h.time = 2500
     assert(e.snapshot().mode == "Missed")
     h.time = 60000
@@ -171,6 +172,7 @@ test("alternating targets carry through previews, coverage and wraparound", func
     local d = fixture("Caelis",c).draft("heal")
     assert(d.effect:find("Wren") and d.chat:find("Wren") and d.chat:find("Liora next"))
     local e,h = fixture("Brom",c)
+    start(E,{e,h.calls})
     e.act("jump",4)
     e.act("cover")
     assert(e.snapshot().tank == "Wren" and #h.casts == 0)
