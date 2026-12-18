@@ -51,7 +51,7 @@ local refresh = 0
 while true do
     local p = host.present()
     if p then
-        if state.zone ~= p.zone_id then sync.leave() alerts.reset() state.act("stop") end
+        if state.zone ~= p.zone_id then sync.leave() alerts.reset() state.act("leaveZone") end
         if mq.gettime() >= refresh then
             host.refresh(state)
             refresh = mq.gettime() + 500
@@ -63,7 +63,7 @@ while true do
         sync.leave()
         alerts.reset()
         mq.flushevents()
-        if state.mode ~= "Stopped" then state.act("stop") end
+        if state.mode ~= "Stopped" then state.act("leaveZone") end
     end
     mq.delay(100)
 end

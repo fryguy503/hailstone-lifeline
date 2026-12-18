@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0
+
+Update the whole rotation together, including the backup. Shared calls now carry a pull and turn code. See the [player FAQ](FAQ.md) and [visual guide to all six chain styles (PDF)](https://github.com/fryguy503/hailstone-lifeline/releases/download/v0.7.0/Lifeline-0.7.0-Visual-Guide.pdf).
+
+- After the 60-second ready check opens and everyone confirms, **Start & Cast** requests the first timed heal and calls the next healer in one press. For a countdown first, use **Start chain**, then **Cast heal**. **Calls only** keeps the separate spell key and **Call next**.
+- **Cover** now asks the backup to take the current healer’s turn and tank. The scheduled healer keeps the turn until the backup chooses **Accept cover**. A decline, cancellation or 10-second timeout leaves the turn unchanged. The backup still presses to heal.
+- Change your ready reply or withdraw with **Reset**. The display distinguishes **Listening**, **Waiting for call** and **Standby**, and flags mismatched plans. During a shared run, each healer can share their own **Ready**, **OOM**, **Break** or **Offline** status.
+- **Resend call** repeats a start or handoff without recasting. Matching handoffs can recover a missed start or catch up a follower less than one round behind. Repeated and stale calls are ignored.
+- With optional Sentinel 1.0.4 or later, enable **Ready checks & cover replies** in `/lifeline alerts` for checks, negative ready replies, cover requests and confirmed replacements.
+
 ## 0.6.0
 
 - Update the whole team for shared rotations. **Start** opens a 60-second ready check. The first healer sees individual replies, including the backup's. **Start chain** unlocks when everyone confirms. Every heal still takes a press.

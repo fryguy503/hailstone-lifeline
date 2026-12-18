@@ -147,7 +147,8 @@ return function(engine,host,state,library,createLive)
         if presetOffer and (presetOffer.route==hidden or presetOffer.config.channel==hidden) then dismissPreset() end
         if sent and (sent.route==hidden or hiddenPlan) then sent=nil end
         if accepted and (accepted.route==hidden or hiddenPlan) then accepted=nil end
-        if hiddenPlan then state.act("stop") end
+        -- The host already switched audiences. Never send a previous room's reply here.
+        if hiddenPlan then state.act("leaveZone") end
         message=hiddenPlan and "UCS changed. Rotation stopped. Review your buttons and restart." or
             "UCS changed. Share again to collect fresh replies."
     end

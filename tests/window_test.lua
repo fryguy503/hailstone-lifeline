@@ -71,9 +71,10 @@ end
 -- and the rest of a synthetic raid. Leave the test's ordinary chat counts intact.
 local function raid()
     local c=state.config
-    local peers,previous={[host.me]=state},host.send
+    local peers,previous,lines={[host.me]=state},host.send,{}
     local function sender(who)
         return function(line)
+            if who==host.me then lines[#lines+1]=line end
             local dest,body=line:match("^/tell (%a+) (.+)$")
             if dest then peers[dest].receive(who,"Tell next",body)
             else
@@ -86,7 +87,8 @@ local function raid()
     end
     for who in (c.order..","..c.backup):gmatch("%a+") do
         if who~=host.me then
-            local h={me=who,now=host.now,epoch=host.epoch,present=host.present,canSend=host.canSend,send=sender(who)}
+            local h={me=who,now=host.now,epoch=host.epoch,present=host.present,canSend=host.canSend,
+                cast=function() return true end,send=sender(who)}
             peers[who]=engine.new(h,c)
         end
     end
@@ -97,12 +99,13 @@ local function raid()
             if peer~=lead and peer~=state then peer.act("reply",peer.snapshot().check.id,"Ready") end
         end
     end
-    local function finish()
-        if lead==state then draw("Start chain") else lead.act("begin",lead.snapshot().check.id) end
+    local function restore() host.send=previous end
+    local function finish(start,keep)
+        if lead==state then draw(start or "Start chain") else lead.act("begin",lead.snapshot().check.id) end
         assert(not state.snapshot().needsCheck and not state.snapshot().check)
-        host.send=previous
+        if not keep then restore() end
     end
-    return lead,ready,finish,peers
+    return lead,ready,finish,peers,restore,lines
 end
 draw()
 draw("Next   /   Team & spell")
@@ -140,6 +143,7 @@ draw("Start")
 local check=state.snapshot().check
 assert(check.owner and check.count==1 and check.total==3 and check.left==60)
 disabled("Start chain")
+disabled("Start & Cast")
 peers.Aldren.act("reply",check.id,"Not ready")
 local replies={}
 function ui.TextColored(_,_,_,_,label) replies[label]=true end
@@ -211,7 +215,10 @@ draw("Use Sentinel when available")
 draw("Backup and SOS")
 assert(not host.settings and not preview)
 draw("Save alerts")
-assert(host.settings.enabled and not host.settings.support and not preview)
+assert(host.settings.enabled and not host.settings.support and host.settings.coordination==false and not preview)
+draw("Ready checks & cover replies")
+draw("Save alerts")
+assert(host.settings.coordination and not host.settings.support)
 draw("Preview alert")
 assert(preview=="/sentinel notify lifeline test banner -" and calls==5 and casts==1)
 draw("Use Sentinel when available")
@@ -228,13 +235,13 @@ local function checkWaiting(expected)
     for label in pairs(display) do assert(not label:match("^%d+%.%ds$"),"Unexpected countdown: "..label) end
 end
 draw("Chain")
-checkWaiting("Ready")
+checkWaiting("Listening")
 draw("Pause")
 assert(state.snapshot().mode=="Paused")
 draw("Resume")
 draw("Compact")
 ms=ms+60000
-checkWaiting("Ready")
+checkWaiting("Listening")
 draw("Full")
 state.act("stop")
 draw("Ready")
@@ -245,14 +252,25 @@ disabled("Called")
 draw("Compact")
 draw("Not ready")
 assert(lead.snapshot().check.replies.Liora=="Not ready")
+display={}
+draw()
+assert(display["Not ready sent    /    Aldren"])
 draw("Full")
+draw("Ready")
+display={}
+draw()
+assert(display["Ready sent"])
+draw("Reset")
+assert(not state.snapshot().check and lead.snapshot().check.replies.Liora=="Not ready")
+lead.act("check",lead.snapshot().check.id)
 draw("Assignments")
 draw("Ready")
 assert(lead.snapshot().check.replies.Liora=="Ready")
 others()
 launch()
 draw("Chain")
-state.receive("Aldren","Raid",assert(opener.draft("heal").chat:match("^/rsay (.+)$")))
+checkWaiting("Waiting for call")
+lead.act("heal",lead.draft("heal").token)
 assert(state.snapshot().active=="Mira" and state.snapshot().mode=="Running")
 print("Modern follower waits in both views and joins on the first matching call")
 
@@ -706,13 +724,34 @@ checkWaiting("Standby")
 draw("Compact")
 ms=ms+60000
 checkWaiting("Standby")
-local caller,cleric,start=raid()
+local caller,cleric,start,team,restore=raid()
 caller.act("run")
 cleric()
 assert(not caller.snapshot().check.complete)
 draw("Ready")
-start()
+start(nil,true)
+disabled("Cover")
 caller.act("cover")
+assert(state.snapshot().pendingCover.mine and not state.snapshot().turn and caller.snapshot().turn)
+display={}
+draw()
+assert(display["COVER REQUEST"] and display["10s"] and not display["COVER NOW"])
+draw("Decline")
+assert(not state.snapshot().pendingCover and caller.snapshot().turn and not caller.snapshot().pendingCover)
+caller.act("cover")
+ms=ms+10000
+draw()
+assert(not state.snapshot().pendingCover and caller.snapshot().turn and not caller.snapshot().pendingCover)
+caller.act("cover")
+draw("Full")
+draw("Assignments")
+contents={}
+draw()
+assert(shown("COVER REQUEST") and shown("Aldren") and shown("Thorne"))
+draw("Accept cover")
+assert(caller.snapshot().covering and team.Mira.snapshot().covering)
+draw("Chain")
+draw("Compact")
 local function checkCover()
     display={}
     draw()
@@ -726,17 +765,63 @@ draw("Assignments")
 assert(shown("COVER NOW") and shown("Thorne"))
 draw("Chain")
 draw("Cast heal")
-assert(calls==6 and casts==2 and state.snapshot().active=="Mira")
+assert(calls==5 and casts==2 and state.snapshot().active=="Mira")
 checkWaiting("Standby")
-draw("Cover")
-assert(calls==7 and casts==2 and state.snapshot().covering)
+disabled("Cover")
+restore()
 draw("Reset")
 assert(state.snapshot().active=="Aldren" and state.snapshot().mode=="Standby" and state.snapshot().needsCheck)
 backup.channel="Tell next"
 assert(state.act("save",backup))
 draw("Local cover")
-assert(calls==7 and casts==2 and state.snapshot().covering)
+assert(calls==5 and casts==2 and state.snapshot().covering)
 print("Modern standby, cover notification in both views and other tabs, one-turn cast, reset and local cover passed")
+
+local first=engine.defaults("Liora")
+first.target,first.order,first.backup="Thorne","Liora, Aldren","Brom"
+assert(state.act("save",first))
+local _,answer,begin,rotation,leave,sent=raid()
+draw("Start")
+answer()
+begin("Start & Cast",true)
+assert(casts==3 and rotation.Aldren.snapshot().turn and state.snapshot().canResend)
+local handoff=sent[#sent]
+draw("Compact")
+draw("Resend call")
+assert(casts==3 and sent[#sent]==handoff and rotation.Aldren.snapshot().turn)
+draw("Cover")
+assert(state.snapshot().pendingCover.canCancel and rotation.Aldren.snapshot().turn)
+draw("Cancel")
+assert(not rotation.Brom.snapshot().pendingCover and rotation.Aldren.snapshot().turn)
+assert(state.snapshot().sharedStatus)
+choose("statusLiora","OOM")
+assert(rotation.Brom.snapshot().status.Liora=="OOM")
+draw("Full")
+comboId="##statusAldren"
+labels={}
+draw()
+assert(not labels.OOM)
+comboId=nil
+draw("Assignments")
+choose("statusLiora","Ready")
+assert(rotation.Aldren.snapshot().status.Liora=="Ready")
+draw("Chain")
+leave()
+print("Modern Start & Cast, resend, cover cancellation and shared availability passed")
+
+assert(state.act("save",engine.presets.apply(first,"Call relay")))
+local _,responses,relay=raid()
+draw("Start")
+responses()
+local savedButton=ui.Button
+function ui.Button(label,...)
+    assert(label~="Start & Cast","A relay cannot cast")
+    return savedButton(label,...)
+end
+relay()
+ui.Button=savedButton
+assert(state.snapshot().mode=="Listening" and casts==3)
+print("Modern call relay still launches without a cast action")
 
 local savedVisibility
 function host.saveWindow(visible) savedVisibility=visible return true end

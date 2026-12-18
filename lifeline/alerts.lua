@@ -1,11 +1,13 @@
 -- Local, per-character choices. This module has no access to casting or a chat destination.
 local events={turn="turn",due="timing",missed="timing",cover="support",sos="support",
-    offer="sync",ready="sync",test="test"}
+    offer="sync",ready="sync",test="test",check="coordination",declined="coordination",
+    requested="coordination",confirmed="coordination"}
 local styles={banner=true,chime=true,voice=true}
 local function preferences(input)
     local c=type(input)=="table" and input or {}
     return {enabled=c.enabled==true,style=styles[c.style] and c.style or "banner",
-        turn=c.turn~=false,timing=c.timing~=false,support=c.support~=false,sync=c.sync~=false}
+        turn=c.turn~=false,timing=c.timing~=false,support=c.support~=false,sync=c.sync~=false,
+        coordination=c.coordination==true}
 end
 local function service(mq)
     if mq.TLO.Plugin("sentinel").IsLoaded()~=true then return "absent" end

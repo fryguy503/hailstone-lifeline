@@ -42,7 +42,7 @@ return function(mode)
     e.gems={"Complete Heal","Greater Healing"}
     e.alerts=function(action)
         assert(action=="view")
-        return {status="ready",prefs={enabled=true,turn=true,timing=true,support=true,sync=true,style="chime"}}
+        return {status="ready",prefs={enabled=true,turn=true,timing=true,support=true,coordination=false,sync=true,style="chime"}}
     end
     e.preset=engine.presets.apply
     host.loadLibrary=function()
@@ -102,7 +102,7 @@ return function(mode)
         e.current="Thorne"
     elseif mode=="full" or mode=="compact" then
         -- Start the preview through the same check as a raid, with synthetic peers.
-        local request
+        local request,mira,miraHost
         host.send=function(line) request=assert(line:match("^/rsay (.+)$")) return true end
         e.act("run")
         local id=e.snapshot().check.id
@@ -113,13 +113,21 @@ return function(mode)
                 return true
             end
             local peer=engine.new(h,e.config)
+            if name=="Mira" then mira,miraHost=peer,h end
             peer.receive("Liora","Raid",request)
             peer.act("reply",id,"Ready")
         end
         e.act("begin",id)
         assert(e.snapshot().mode=="Running")
         host.send=forbidden
-        e.act("status","Mira","Break")
+        -- During a shared rotation, only Mira can change her availability.
+        mira.receive("Liora","Raid",request)
+        miraHost.send=function(line)
+            e.receive("Mira","Raid",assert(line:match("^/rsay (.+)$")))
+            return true
+        end
+        mira.act("status","Mira","Break")
+        assert(e.snapshot().status.Mira=="Break")
     end
     time=time+1200
     local snapshot=e.snapshot

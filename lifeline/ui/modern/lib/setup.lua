@@ -261,7 +261,10 @@ return function(u)
             edit.follow=ui.Checkbox("Follow matching calls",edit.follow)
             if not edit.follow then hint("Start your own display. Incoming handoffs and cover requests are ignored.")
             elseif edit.channel=="Tell next" then hint("Only the opener presses Start. The other healers wait for their own tells.")
-            else hint("The opener presses Start. Everyone else, including the backup, answers within 60 seconds. Once all are ready, the opener presses Start chain.") end
+            else
+                hint("The opener presses Start. Everyone else, including the backup, answers within 60 seconds. Change your reply with Not ready or withdraw with Reset.")
+                if timed then hint("Once all are ready, Start chain begins the countdown. Start & Cast requests the first heal immediately.") end
+            end
         end
         if edit.channel=="Hidden UCS" then
             text(s.ucs=="ready" and green or gold,"Hidden UCS  /  "..(s.ucs or "unsupported").."  /  "..(s.ucsAudience or ""))
@@ -297,15 +300,17 @@ return function(u)
                 local role="You coordinate this chain. Only the current healer can take a turn."
                 local follow=edit.follow and edit.channel~="Silent"
                 if s.me:lower()==edit.backup:lower() then
-                    role=follow and edit.channel~="Tell next" and "Answer the ready check. Stay on Standby until COVER NOW, then take one turn."
+                    role=follow and edit.channel~="Tell next" and "Answer the ready check. On Standby, accept or decline cover within 10 seconds. Wait for COVER NOW before taking the turn."
                         or "You are the backup. Arrange cover manually or follow calls on a shared channel."
                 end
                 for i,name in ipairs(plan.order) do
                     if name:lower()==s.me:lower() then
                         role=("Your turn is %d. Pass to %s."):format(i,plan.order[i%plan.count+1])
                         if follow and edit.channel~="Tell next" then
-                            role=role..(i==1 and " Press Start to check readiness, then Start chain when everyone replies Ready."
-                                or " Answer the ready check and wait for a handoff.")
+                            if i==1 then
+                                role=role.." Press Start to check readiness. "..(isRelay(edit) and "Use Start chain to open the relay."
+                                    or "Start chain begins the countdown. Start & Cast requests the first heal now.")
+                            else role=role.." Answer the ready check and wait for a handoff." end
                         elseif i==1 then role=role.." Press Start to open."
                         elseif follow then role=role.." Wait for your tell." end
                     end

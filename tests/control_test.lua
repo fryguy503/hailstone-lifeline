@@ -95,7 +95,7 @@ test("single quiet channel, independent visible call and no double handoff or SO
         a.state.act("heal",token)
         assert(#a.casts==1 and a.casts[1]=="Thorne" and #a.lines==1 and #a.frames==1)
         local prefix=channel=="Raid" and "/rsay " or "/6 "
-        assert(a.lines[1]==prefix.."Healing Thorne - Mira next in 3.0s")
+        assert(a.lines[1]:match("^"..prefix.."Healing Thorne %- Mira next in 3%.0s %[%x+%-0%]$"))
         a.flush(b)
         assert(b.state.snapshot().active=="Mira")
         b.state.receive("Liora",channel,a.lines[1]:sub(#prefix+1))
@@ -110,7 +110,7 @@ test("live tank and delay preserve approved buttons, current countdown and saved
     local a,b=pair()
     local token=b.state.snapshot().token
     start(engine,{a.state,a.lines},{b.state,b.lines})
-    b.state.receive("Liora","Raid","Healing Thorne - Mira next in 3.0s")
+    b.state.receive("Liora","Raid",a.state.draft("heal").chat:sub(7))
     b.pulse(900)
     local before=b.state.snapshot()
     assert(not b.adjust("target","Vera") and not b.permit("Everyone"))

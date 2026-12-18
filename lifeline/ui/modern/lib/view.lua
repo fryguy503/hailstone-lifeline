@@ -60,7 +60,8 @@ local function target(s)
     if s.aim == "group" then return "Your group" end
     return s.current ~= "" and s.current or "Select a player"
 end
-local function status(p,s,who)
+local statuses={"Ready","OOM","Break","Offline"}
+local function status(p,s,who,width)
     local check=s.check
     if check and check.owner then
         local response=check.replies[who] or "--"
@@ -68,9 +69,14 @@ local function status(p,s,who)
         return
     end
     local current = s.status[who] or "Ready"
+    if s.sharedStatus and who~=(s.statusName or s.me) then
+        text(current=="Ready" and green or gold,current)
+        return
+    end
     color("Text",current == "Ready" and green or gold)
-    local result = combo("status"..who,current,{"Ready","OOM","Break","Offline"},96)
+    local result = combo("status"..who,current,statuses,width or 96)
     ui.PopStyleColor()
+    if s.sharedStatus and ui.IsItemHovered() then ui.SetTooltip("Changing your status tells your rotation.") end
     if result ~= current then p.act("status",who,result) end
 end
 local live,resetLive,compactState,compactControls
@@ -104,6 +110,10 @@ local function liveHint(s)
     end
 end
 local function waiting(s) return s.mode=="Ready" or s.mode=="Standby" end
+local function modeLabel(s)
+    if s.mode=="Ready" then return s.needsCheck and "Listening" or "Waiting for call" end
+    return s.mode
+end
 local function checkHint(s)
     if s.turn then return s.blocked and "Set your availability to Ready." or "Press Start to send a ready check." end
     if s.mode=="Paused" then return "Press Resume to receive ready checks." end
@@ -112,9 +122,10 @@ local function checkHint(s)
 end
 local function checkSummary(c)
     if c.owner then return ("%d / %d ready"):format(c.count,c.total) end
-    return c.response and "You answered   "..c.response or "Please reply"
+    return c.response and c.response.." sent" or "Please reply"
 end
-local function checkCard(c,small)
+local function checkCard(s,small)
+    local c=s.check
     local accent = (c.complete or c.response=="Ready") and green or gold
     local x,y = ui.GetCursorScreenPos()
     local w = ui.GetContentRegionAvail()
@@ -125,14 +136,18 @@ local function checkCard(c,small)
     local summary=checkSummary(c)
     if small then
         local detail=c.owner and (c.complete and "All ready" or "Full shows replies") or c.opener
-        draw(x+12*scale,y+35*scale,pale,fit(summary.."    /    "..detail,324),15)
+        local quick=c.owner and s.timed
+        draw(x+12*scale,y+(quick and 27 or 35)*scale,pale,fit(summary.."    /    "..detail,324),15)
+        if quick then draw(x+12*scale,y+44*scale,dim,"Start chain waits. Start & Cast heals now.",14) end
     else
         draw(x+12*scale,y+45*scale,pale,summary,23)
         draw(x+12*scale,y+88*scale,dim,"Opener   "..c.opener,16)
-        local hint=c.owner and (c.complete and "Press Start chain to begin." or "Check the roster for outstanding replies.")
-            or "Check your spell and target before replying."
+        local hint=c.owner and (s.timed and "Start chain begins the countdown only." or "Start chain opens the call relay.")
+            or "Check your assignment before replying."
+        local detail=c.owner and (s.timed and "Start & Cast requests your first heal now." or "Use Call next to hand off. Heal separately.")
+            or "To withdraw, choose Not ready or Reset."
         draw(x+12*scale,y+119*scale,pale,hint,15)
-        draw(x+12*scale,y+141*scale,dim,"Starting the chain never casts.",15)
+        draw(x+12*scale,y+141*scale,dim,detail,15)
     end
     local part=c.owner and c.count/c.total or c.response and 1 or 0
     if part>0 then ui.DrawRectFilled(x,y+h-5*scale,x+w*part,y+h,accent[1],accent[2],accent[3],1,2) end
@@ -146,9 +161,14 @@ end
 local function transport(p,s)
     local c=s.check
     if c and c.owner then
-        if button("Start chain",110,"main",not c.complete or s.blocked) then p.act("begin",c.id) end
+        local locked=not c.complete or s.blocked
+        if button("Start chain",s.timed and 90 or 110,s.timed and "blue" or "main",locked) then p.act("begin",c.id) end
+        if s.timed then
+            ui.SameLine()
+            if button("Start & Cast",104,"main",locked) then p.act("beginHeal",c.id,s.token) end
+        end
         ui.SameLine()
-        if button("Recheck",89,"blue") then p.act("check",c.id) end
+        if button("Recheck",s.timed and 72 or 89,"blue") then p.act("check",c.id) end
     elseif c then replyButtons(p,c)
     else
         local started = s.mode == "Running" or s.mode == "Listening" or waiting(s)
@@ -157,28 +177,53 @@ local function transport(p,s)
         if s.needsCheck and label=="Start" and ui.IsItemHovered() then ui.SetTooltip("Ask everyone to confirm readiness within 60 seconds.") end
     end
     ui.SameLine()
-    if button("Reset",68) then p.act("reset") end
+    if button("Reset",c and c.owner and s.timed and 57 or 68) then p.act("reset") end
     if ui.IsItemHovered() then
-        ui.SetTooltip(c and "Cancel this check on your display." or "Return to the first healer on this display.")
+        ui.SetTooltip(c and (c.owner and "Cancel this check." or "Withdraw your reply and leave this check.")
+            or "Return to the first healer on this display.")
     end
 end
+local function coverReply(p,request)
+    if button("Accept cover",121,"main") then p.act("acceptCover",request.id) end
+    if ui.IsItemHovered() then ui.SetTooltip("Accept this turn. Press your heal separately when COVER NOW appears.") end
+    ui.SameLine()
+    if button("Decline",91,"warn") then p.act("declineCover",request.id) end
+end
+local function resend(p,s)
+    if button("Resend call",96,"blue") then p.act("resend",s.resendId) end
+    if ui.IsItemHovered() then ui.SetTooltip("Repeat your last handoff without casting or advancing the turn.") end
+end
 local function actions(p,s)
+    local request=s.pendingCover
     local label = s.relay and "Call next" or s.mode == "Missed" and "Cast late" or "Cast heal"
-    local manual = s.chain and s.config.backup~="" and not s.sharedCover
-    if button(label,manual and 102 or 110,"main",s.needsCheck or s.blocked or not s.turn) then p.act("heal",s.token) end
-    if s.chain then
+    local assigned=s.config.backup~="" and (not s.lane or s.lane==s.config.lane)
+    local manual = s.chain and assigned and not s.sharedCover
+    if request and request.mine then
+        coverReply(p,request)
+    elseif button(label,manual and 102 or 110,"main",s.needsCheck or s.blocked or not s.turn) then p.act("heal",s.token) end
+    if s.chain and not (request and request.mine) then
         ui.SameLine()
         if s.turn then
             if button("Skip",72,nil,s.needsCheck) then p.act("skip",s.token) end
         elseif button("Called",72,nil,s.needsCheck) then p.act("mark") end
         if ui.IsItemHovered() then ui.SetTooltip(s.turn and "Pass your turn" or "Mark this healer called locally. No chat or cast.") end
         ui.SameLine()
-        if button(manual and "Local cover" or "Cover",manual and 88 or 72,nil,s.needsCheck or s.covering or s.config.backup=="") then
-            p.act("cover",s.scheduled,s.tank)
-        end
-        if ui.IsItemHovered() then
-            ui.SetTooltip(manual and "Only this display changes. Coordinate the backup turn manually."
-                or "Ask the backup to replace this healer for one turn. The backup still has to press.")
+        if request then
+            if button(request.canCancel and "Cancel" or "Pending",72,nil,not request.canCancel) then
+                p.act("cancelCover",request.id)
+            end
+            if ui.IsItemHovered() then ui.SetTooltip("Cancel the cover request. The scheduled healer keeps this turn.") end
+        else
+            local backup=s.sharedCover and s.me:lower()==s.config.backup:lower()
+            local locked=s.needsCheck or s.covering or backup or not assigned
+            if button(manual and "Local cover" or "Cover",manual and 88 or 72,nil,locked) then
+                p.act("cover",s.scheduled,s.tank)
+            end
+            if ui.IsItemHovered() then
+                ui.SetTooltip(not assigned and "This lane has no assigned backup."
+                    or manual and "Only this display changes. Coordinate the backup turn manually."
+                    or "Ask the backup to cover for one turn. The scheduled healer keeps the turn until the backup accepts.")
+            end
         end
     end
     ui.SameLine()
@@ -186,19 +231,27 @@ local function actions(p,s)
     if ui.IsItemHovered() then ui.SetTooltip("Ask for extra heals without changing the turn.") end
 end
 local function timer(s)
-    if s.check then return checkCard(s.check,true) end
+    if s.check then return checkCard(s,true) end
+    local request=s.pendingCover
     local cover = s.covering and s.turn and not s.blocked
     local idle = waiting(s) or s.needsCheck
-    local accent = (cover or s.blocked or s.mode=="Missed") and gold or idle and green or blue
+    local accent = (cover or request or s.blocked or s.mode=="Missed") and gold or idle and green or blue
     local x,y = ui.GetCursorScreenPos()
     local w = ui.GetContentRegionAvail()
     local h = 67*scale
     ui.DrawRectFilled(x,y,x+w,y+h,0.088,0.132,0.199,1,5*scale)
-    if cover then
+    if request and request.mine then
+        draw(x+12*scale,y+7*scale,gold,"COVER REQUEST",21)
+        draw(x+12*scale,y+35*scale,pale,fit("For   "..s.scheduled.."    /    Tank   "..s.tank,324),15)
+        draw(x+w-68*scale,y+7*scale,gold,math.ceil(request.left).."s",21)
+    elseif cover then
         draw(x+12*scale,y+7*scale,gold,"COVER NOW",21)
         draw(x+12*scale,y+33*scale,pale,s.tank,19)
+    elseif request then
+        draw(x+12*scale,y+7*scale,pale,s.scheduled..(s.turn and "  (You)" or ""),21)
+        draw(x+12*scale,y+35*scale,gold,fit("Awaiting "..s.config.backup.."    /    "..math.ceil(request.left).."s",235),14)
     elseif idle then
-        draw(x+12*scale,y+7*scale,accent,s.mode,21)
+        draw(x+12*scale,y+7*scale,accent,modeLabel(s),21)
         local detail=s.needsCheck and checkHint(s)
             or "Current   "..s.active.."     /     Next   "..s.next
         draw(x+12*scale,y+35*scale,dim,detail,14)
@@ -209,23 +262,25 @@ local function timer(s)
         local sub = s.chain and ("Next   "..s.next.."     /     "..label) or "Manual   /   "..label
         draw(x+12*scale,y+35*scale,dim,sub,14)
     end
-    if not idle then
+    if not idle and not (request and request.mine) then
         local clock = s.timed and ("%.1fs"):format(math.ceil(s.left/100)/10) or s.relay and "Call" or "Press"
         draw(x+w-94*scale,y+11*scale,accent,clock,28)
     end
-    local fraction = not idle and s.timed and math.min(1,s.left / s.duration) or 1
+    local fraction = request and request.mine and math.min(1,request.left/10) or not idle and s.timed and math.min(1,s.left / s.duration) or 1
     ui.DrawRectFilled(x,y+h-5*scale,x+w*fraction,y+h,accent[1],accent[2],accent[3],1,2)
     ui.Dummy(w,h)
 end
 local function dial(s)
-    if s.check then return checkCard(s.check,false) end
+    if s.check then return checkCard(s,false) end
+    local request=s.pendingCover
+    local asked=request and request.mine
     local x,y = ui.GetCursorScreenPos()
     local w = ui.GetContentRegionAvail()
     local cover = s.covering and s.turn and not s.blocked
     local idle = waiting(s) or s.needsCheck
-    local accent = (cover or s.blocked or s.mode=="Missed") and gold or idle and green or blue
+    local accent = (cover or request or s.blocked or s.mode=="Missed") and gold or idle and green or blue
     local cx,cy = x+84*scale,y+86*scale
-    local part = not idle and s.timed and math.min(1,s.left/s.duration) or 1
+    local part = asked and math.min(1,request.left/10) or not idle and s.timed and math.min(1,s.left/s.duration) or 1
     ui.DrawCircleFilled(cx,cy,68*scale,0.07,0.12,0.19,1)
     ui.DrawCircle(cx,cy,69*scale,0.16,0.24,0.34,1,4*scale)
     for i=1,96 do
@@ -246,23 +301,28 @@ local function dial(s)
         draw(cx-width/2,cy+offset*scale,tint,value,size)
         ui.PopFont()
     end
-    if idle then
-        centered(s.mode,23,-12,accent)
+    if asked then
+        centered("Reply within",14,-27,accent)
+        centered(math.ceil(request.left).."s",32,-8,pale)
+    elseif idle then
+        local size=s.mode=="Ready" and not s.needsCheck and 16 or 23
+        centered(modeLabel(s),size,-size/2,accent)
     else
         centered(s.blocked and "Unavailable" or s.mode,14,-27,accent)
         centered(s.timed and ("%.1fs"):format(math.ceil(s.left/100)/10) or "Call",32,-8,pale)
     end
-    local label=cover and "COVER NOW" or s.needsCheck and "OPENER" or s.turn and "YOUR TURN" or "CURRENT"
-    draw(x+185*scale,y+22*scale,cover and gold or dim,label,cover and 18 or 13)
-    draw(x+185*scale,y+43*scale,pale,cover and s.tank or s.active,22)
-    draw(x+185*scale,y+84*scale,dim,"UP NEXT",13)
-    draw(x+185*scale,y+103*scale,blue,s.next,20)
+    local label=asked and "COVER REQUEST" or cover and "COVER NOW" or s.needsCheck and "OPENER" or s.turn and "YOUR TURN" or "CURRENT"
+    draw(x+185*scale,y+22*scale,(asked or cover) and gold or dim,label,(asked or cover) and 18 or 13)
+    draw(x+185*scale,y+43*scale,pale,(asked or cover) and s.tank or s.active,22)
+    draw(x+185*scale,y+84*scale,dim,asked and "COVER FOR" or "UP NEXT",13)
+    draw(x+185*scale,y+103*scale,blue,asked and s.scheduled or s.next,20)
     ui.Dummy(w,176*scale)
 end
 local function compact(p,s,controls)
-    local pending=not s.check and (s.inbox or s.presetInbox)
+    local urgent=s.check or s.pendingCover or (s.covering and s.turn)
+    local pending=not urgent and (s.inbox or s.presetInbox)
     if button(pending and "Sync!" or "Full",55,"blue") then
-        if s.check then change("Chain") end
+        if urgent then change("Chain") end
         p.act(pending and "sync" or "full")
     end
     ui.SameLine()
@@ -286,7 +346,13 @@ local function compact(p,s,controls)
         transport(p,s)
         if not s.check then
             ui.SameLine()
-            text(dim,s.covering and "For "..s.scheduled or "Backup  "..(s.config.backup ~= "" and s.config.backup or "None"))
+            if s.canResend then resend(p,s)
+            elseif s.sharedStatus then text(dim,s.covering and fit("For "..s.scheduled,82) or "My status")
+            else text(dim,s.covering and "For "..s.scheduled or "Backup  "..(s.config.backup ~= "" and s.config.backup or "None")) end
+            if s.sharedStatus then
+                ui.SameLine()
+                status(p,s,s.statusName or s.me,86)
+            end
         end
     end
     text(s.mode == "Missed" and gold or dim,fit(s.message,350))
@@ -303,7 +369,7 @@ local function roster(p,s)
         text(dim,"#     Healer")
         at(135) text(dim,"Mana")
         at(207) text(dim,s.timed and "Offset" or "Cue")
-        at(272) text(dim,s.check and s.check.owner and "Reply" or "Availability")
+        at(272) text(dim,s.check and s.check.owner and "Reply" or s.sharedStatus and "Team status" or "Availability")
         ui.Separator()
         for i,who in ipairs(s.order) do
             local x,y = ui.GetCursorScreenPos()
@@ -363,13 +429,19 @@ local function overview(p,s)
         transport(p,s)
         if not s.check then
             ui.SameLine()
-            text(dim,c.follow and c.channel~="Silent" and "Follow calls on" or "Local timing")
+            if s.canResend then resend(p,s)
+            else text(dim,c.follow and c.channel~="Silent" and "Follow calls on" or "Local timing") end
         end
-        if s.check then text(dim,s.check.owner and "Recheck clears replies and asks again." or "You can change your reply during this check.")
+        local request=s.pendingCover
+        if request then
+            text(gold,request.mine and fit("Requested by "..request.by..". Accept, then heal manually.",351)
+                or fit(("Awaiting %s    /    %ds    /    %s keeps the turn"):format(s.config.backup,math.ceil(request.left),s.scheduled),351))
+        elseif s.check then text(dim,s.check.owner and "Recheck clears replies and asks again." or "You can change your reply during this check.")
         elseif s.needsCheck then text(gold,checkHint(s))
         elseif s.covering then text(violet,s.active.." covers "..s.scheduled)
-        elseif s.mode=="Ready" then text(green,"Waiting for a matching handoff.")
-        elseif s.mode=="Standby" then text(green,s.sharedCover and "Tracking turns until someone calls for cover."
+        elseif s.mode=="Ready" then text(green,s.sharedStatus and "Ready confirmed. Waiting for the first call."
+            or "Waiting for a matching handoff.")
+        elseif s.mode=="Standby" then text(green,s.sharedCover and "You have 10 seconds to answer a cover request."
             or "Coordinate cover manually on this plan.")
         elseif not s.turn then text(dim,"Called advances locally without casting.")
         else text(dim,"Press to act. The timer never casts.") end
@@ -480,6 +552,7 @@ local alertRows={
     {"turn","Your turn","When a running chain hands you the turn."},
     {"timing","Due and missed turns","Your last second and any missed handoff."},
     {"support","Backup and SOS","Your cover turn and matching calls for extra heals."},
+    {"coordination","Ready checks & cover replies","Checks, cover requests and replies. Requires Sentinel 1.0.4+."},
     {"sync","Hotkey sync","A new offer or all other healers marked ready."}
 }
 local function alerts(p,s)
@@ -573,10 +646,27 @@ local function full(p,s,api)
         if c.owner then
             if button("Review on Chain",165,"blue") then change("Chain") end
         else replyButtons(p,c) end
+    elseif s.pendingCover and page~="Chain" then
+        local request=s.pendingCover
+        local title=request.mine and "COVER REQUEST" or "AWAITING "..s.config.backup
+        text(gold,fit(("%s    /    %ds    /    For %s on %s"):format(title,math.ceil(request.left),s.scheduled,s.tank),495))
+        if request.mine then
+            at(520)
+            coverReply(p,request)
+        elseif request.canCancel then
+            at(620)
+            if button("Cancel cover",126,"blue") then p.act("cancelCover",request.id) end
+        end
     elseif s.covering and s.turn and not s.blocked and page~="Chain" then
         text(gold,"COVER NOW   /   "..s.tank.."     Open Chain to take this turn.")
     else
-        text(s.mode=="Missed" and gold or blue,message or (offer and (offer.."   /   Review in Sync")) or s.message)
+        local note=message or (offer and (offer.."   /   Review in Sync")) or s.message
+        if page~="Chain" and (s.canResend or s.sharedStatus) then
+            text(s.mode=="Missed" and gold or blue,fit(note,505))
+            if ui.IsItemHovered() then ui.SetTooltip(note) end
+            if s.canResend then at(524) resend(p,s) end
+            if s.sharedStatus then at(642) status(p,s,s.statusName or s.me) end
+        else text(s.mode=="Missed" and gold or blue,note) end
     end
 end
 

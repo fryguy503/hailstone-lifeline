@@ -365,7 +365,7 @@ return function(u)
         end
         local r=item.slot
         text(violet,("%s    %s    /    %s    /    %s"):format(r.role,s.me,r.target,
-            r.role=="Cover" and "Target and next call follow the covered turn" or
+            r.role=="Cover" and "Cover one turn on the assigned tank" or
             (r.offset and ("+%gs    /    "):format(r.offset) or "")..(r.next~="" and "Next   "..r.next or "Direct")))
         ui.TextWrapped("Order    "..c.order..(c.backup~="" and "     /     Backup   "..c.backup or ""))
         if c.second~="" then text(pale,"Alternating    "..c.target.."   /   "..c.second) end
@@ -411,15 +411,15 @@ return function(u)
         local a=v.accepted
         text(blue,(a and ("FROM   "..a.sender) or "LOCAL PLAN").."    /    "..(a and a.id or v.id))
         at(340) text(dim,s.needsCheck and "Mark ready confirms hotkeys. Answer the check separately."
-            or s.mode=="Standby" and s.sharedCover and "Standby. Watch for COVER NOW on the Chain tab."
-            or s.mode=="Ready" and "Ready. Open Chain and wait for a matching call."
+            or s.mode=="Standby" and s.sharedCover and "Standby. Answer cover requests within 10 seconds."
+            or s.mode=="Ready" and "Waiting for call. Open Chain to follow the handoff."
             or "Use the display or place your own hotbuttons.")
         if a then
             local blocked=a.route==hidden and s.ucs~="ready"
             if button(a.ready and "Resend ready" or "Mark ready",143,"blue",s.preview or blocked) then p.sync("ready",a.ticket) end
             ui.SameLine()
             text(blocked and gold or a.ready and green or dim,blocked and ucsHelp(s) or
-                a.ready and "Ready reply requested." or a.route==hidden and "Send readiness via shared UCS to "..a.sender.."." or
+                a.ready and "Hotkey confirmation sent. The chain has its own ready check." or a.route==hidden and "Send readiness via shared UCS to "..a.sender.."." or
                 "Tell "..a.sender.." you are set to use the display or hotbar.")
         end
         if ui.BeginChild("LocalLines",0,178*scale,true) then lines(list) end
